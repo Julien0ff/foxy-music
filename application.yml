@@ -11,7 +11,7 @@ lavalink:
     - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.4.1"
       repository: "https://maven.lavalink.dev/releases"
   server:
-    password: "youshallnotpass"
+    password: "${LAVALINK_SERVER_PASSWORD}" # défini dans l'environnement, même valeur que LAVALINK_PASS du bot
     sources:
       youtube: false # Délégué au plugin youtube-plugin officiel Lavalink v4
       bandcamp: true

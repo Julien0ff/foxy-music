@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       - _JAVA_OPTIONS=-Xmx1G
+      - LAVALINK_SERVER_PASSWORD=${LAVALINK_PASS:?LAVALINK_PASS manquant dans .env}
     volumes:
       - ./application.yml:/opt/Lavalink/application.yml
       - ./lavalink-plugins:/opt/Lavalink/plugins

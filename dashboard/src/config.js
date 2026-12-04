@@ -1,6 +1,5 @@
-// En production (HTTPS obligatoire sur Vercel), utilisez l'adresse sécurisée de votre bot.
-// Remplacez 'ID_SERVEUR' par votre identifiant numérique de serveur Bot-Hosting (ex: 12345)
-// ou utilisez votre sous-domaine personnalisé (ex: https://api.foxymusic.lunaverse.fr) une fois configuré.
+// En production, le dashboard appelle l'API du bot via le Cloudflare Tunnel "Veyon" (HTTPS sur le port 443).
+// En développement, il utilise la même origine (proxy Vite).
 export const API_URL = import.meta.env.PROD
-  ? 'https://api.foxymusic.lunaverse.fr:5015'
+  ? 'https://api-music.thefoxy.me'
   : window.location.origin;

@@ -40,7 +40,7 @@ function extractTrackFromResult(res) {
 
 /**
  * Safely plays a track on the given Shoukaku player.
- * Handles cross-node encoding incompatibilities (e.g. Spotify resolved on Kasawa played on Nazha)
+ * Handles cross-node encoding incompatibilities (e.g. a track resolved on one node and played on another)
  * by re-resolving on the player's own node before calling playTrack, avoiding 400 Bad Request RestErrors.
  */
 async function safePlayTrack(player, track, client, guildId) {

@@ -21,29 +21,51 @@ function startServer(client) {
     const fs = require('fs');
     const path = require('path');
 
+    // HTTPS natif optionnel. Derrière le Cloudflare Tunnel, laisser API_HTTPS=false :
+    // Cloudflare termine le TLS et le bot parle en HTTP sur le réseau local.
     let server;
-    const keyPath = path.join(__dirname, '../server.key');
-    const certPath = path.join(__dirname, '../server.cert');
-    const hasSSL = fs.existsSync(keyPath) && fs.existsSync(certPath);
+    const keyPath = process.env.SSL_KEY_PATH || path.join(__dirname, '../server.key');
+    const certPath = process.env.SSL_CERT_PATH || path.join(__dirname, '../server.cert');
+    const httpsWanted = process.env.API_HTTPS !== 'false';
+    const hasSSL = httpsWanted && fs.existsSync(keyPath) && fs.existsSync(certPath);
 
     if (hasSSL) {
         try {
+            const crypto = require('crypto');
             const privateKey = fs.readFileSync(keyPath, 'utf8');
             const certificate = fs.readFileSync(certPath, 'utf8');
+            const x509 = new crypto.X509Certificate(certificate);
+            if (!x509.checkPrivateKey(crypto.createPrivateKey(privateKey))) {
+                throw new Error('la clé privée ne correspond pas au certificat');
+            }
+            const expires = new Date(x509.validTo);
+            console.log(`🔒 Certificat : ${x509.subject.replace(/\n/g, ', ')} | SAN : ${x509.subjectAltName || '-'} | expire le ${expires.toISOString()}`);
+            if (expires < new Date()) {
+                console.warn('⚠️ Le certificat HTTPS est EXPIRÉ : les navigateurs refuseront la connexion.');
+            }
             server = https.createServer({ key: privateKey, cert: certificate }, app);
             console.log('🔒 HTTPS activé avec les certificats locaux.');
         } catch (err) {
-            console.error('❌ Échec de la configuration HTTPS, repli sur HTTP:', err);
+            console.error('❌ Certificat HTTPS invalide, repli sur HTTP :', err.message);
             server = http.createServer(app);
         }
     } else {
         server = http.createServer(app);
-        console.log('🔓 HTTP simple activé (aucun certificat server.key / server.cert trouvé à la racine).');
+        console.log(httpsWanted
+            ? '🔓 HTTP simple activé (aucun certificat server.key / server.cert trouvé).'
+            : '🔓 HTTP simple activé (API_HTTPS=false, TLS géré par le proxy).');
     }
+
+    // Derrière Cloudflare : req.protocol / req.ip reflètent le client réel (utile pour l'OAuth)
+    app.set('trust proxy', true);
+
+    // CORS : liste d'origines séparées par des virgules dans CORS_ORIGINS, sinon tout est autorisé
+    const corsOrigins = (process.env.CORS_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean);
+    const corsOrigin = corsOrigins.length ? corsOrigins : '*';
 
     const io = new Server(server, {
         cors: {
-            origin: '*', // To be restricted to Vercel domain later
+            origin: corsOrigin,
             methods: ['GET', 'POST']
         }
     });
@@ -51,7 +73,7 @@ function startServer(client) {
     // We make io globally available to emit events from play.js later
     global.io = io;
 
-    app.use(cors());
+    app.use(cors({ origin: corsOrigin }));
     app.use(express.json({ limit: '10mb' }));
 
     // Configuration for file uploads (play-file) with graceful zero-dependency fallback
@@ -628,7 +650,7 @@ function startServer(client) {
         try {
             let playableUrl = null;
 
-            // Strategy 1: Relay to Discord channel to get a globally accessible CDN URL (accessible by remote nodes like Nazha)
+            // Strategy 1: Relay to Discord channel to get a globally accessible CDN URL (accessible by remote Lavalink nodes)
             try {
                 const textChannel = guild.channels.cache.find(c => 
                     c.isTextBased() && 
@@ -1358,8 +1380,9 @@ function startServer(client) {
     });
 
     const PORT = process.env.PORT || process.env.SERVER_PORT || 3001;
-    server.listen(PORT, () => {
-        console.log(`🚀 Serveur Web (API/Sockets) démarré sur le port ${PORT}`);
+    const HOST = process.env.HOST || '0.0.0.0';
+    server.listen(PORT, HOST, () => {
+        console.log(`🚀 Serveur Web (API/Sockets) démarré sur ${HOST}:${PORT}`);
     }).on('error', (err) => {
         if (err.code === 'EADDRINUSE') {
             console.warn(`⚠️ [WARNING] Le port ${PORT} est déjà utilisé par un processus fantôme sur l'hébergeur.`);

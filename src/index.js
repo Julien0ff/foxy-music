@@ -4,31 +4,27 @@ dns.setDefaultResultOrder('ipv4first');
 const { Client, GatewayIntentBits, Collection, ActivityType, Events } = require('discord.js');
 const { Shoukaku, Connectors } = require('shoukaku');
 
+// Nom du nœud Lavalink auto-hébergé (prioritaire sur les nœuds publics)
+const SELF_HOSTED_NODE = process.env.LAVALINK_NAME || 'Foxy';
+
+if (process.env.LAVALINK_HOST && !process.env.LAVALINK_PASS) {
+    console.warn('⚠️ LAVALINK_HOST est défini mais LAVALINK_PASS est vide : le nœud auto-hébergé sera ignoré.');
+}
+
 const Nodes = [
-    // Support d'un Lavalink auto-hébergé via variables d'environnement (priorité maximale si défini)
-    ...(process.env.LAVALINK_HOST ? [{
-        name: 'Self-Hosted-Lavalink',
+    // Lavalink auto-hébergé, configuré dans le .env (LAVALINK_HOST, LAVALINK_PORT, LAVALINK_PASS, LAVALINK_SECURE)
+    ...(process.env.LAVALINK_HOST && process.env.LAVALINK_PASS ? [{
+        name: SELF_HOSTED_NODE,
         url: `${process.env.LAVALINK_HOST}:${process.env.LAVALINK_PORT || 2333}`,
-        auth: process.env.LAVALINK_PASS || 'youshallnotpass',
+        auth: process.env.LAVALINK_PASS,
         secure: process.env.LAVALINK_SECURE === 'true'
     }] : []),
+    // Nœuds publics de secours
     {
         name: 'Trinium',
         url: 'lavalink.triniumhost.com:2333',
         auth: 'kirito',
         secure: false
-    },
-    {
-        name: 'Kasawa',
-        url: 'lava2.kasawa.pro:2334',
-        auth: 'youshallnotpass',
-        secure: false
-    },
-    {
-        name: 'Nazha',
-        url: 'lavalink.nazha.online:443',
-        auth: 'nazhafreelava',
-        secure: true
     },
     {
         name: 'Millo',
@@ -54,10 +50,10 @@ const client = new Client({
 
 client.commands = new Collection();
 
-const NODE_FALLBACK_ORDER = ['Self-Hosted-Lavalink', 'Trinium', 'Kasawa', 'Nazha', 'Millo'];
+const NODE_FALLBACK_ORDER = [SELF_HOSTED_NODE, 'Trinium', 'Millo'];
 
 function getNodeHealthScore(node) {
-    if (node.name === 'Self-Hosted-Lavalink') return -10000;
+    if (node.name === SELF_HOSTED_NODE) return -10000;
     let score = typeof node.penalties === 'number' ? node.penalties : 0;
     const stats = node.stats;
     if (stats) {

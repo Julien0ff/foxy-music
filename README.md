@@ -63,9 +63,24 @@ Avant de commencer, assurez-vous de disposer des éléments suivants :
     ```env
     DISCORD_TOKEN=votre_token_discord_ici
     CLIENT_ID=votre_client_id_discord
+
+    # Lavalink auto-hébergé (prioritaire sur les nœuds publics)
+    LAVALINK_HOST=192.168.1.106
+    LAVALINK_PORT=2333
+    LAVALINK_PASS=mot_de_passe_long_et_aleatoire   # même valeur que lavalink.server.password
+    LAVALINK_SECURE=false
+    LAVALINK_NAME=Foxy
+
+    # API web : port 5015, exposée par le Cloudflare Tunnel "Veyon" sur https://api-music.thefoxy.me
+    # (service du tunnel : https://192.168.1.106:5015, No TLS Verify). Si vous passez API_HTTPS=false,
+    # changez le service du tunnel en http://192.168.1.106:5015.
+    # API_HTTPS=false
+    # SSL_KEY_PATH=./server.key
+    # SSL_CERT_PATH=./server.cert
+    CORS_ORIGINS=https://music.thefoxy.me,https://foxymusic.lunaverse.fr   # optionnel, sinon tout est autorisé
     ```
 
-2. Vous pouvez configurer ou modifier les nœuds Lavalink dans le fichier `src/index.js` (dans le tableau `Nodes`).
+2. Les nœuds Lavalink publics de secours sont dans `src/index.js` (tableau `Nodes`).
 
 ## ▶️ Démarrage
 
