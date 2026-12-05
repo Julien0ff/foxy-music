@@ -93,17 +93,20 @@
   width: min(46vw, 900px);
   border-radius: 22px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
+  background: rgba(8, 8, 14, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(40px) saturate(140%) brightness(0.85);
+  -webkit-backdrop-filter: blur(40px) saturate(140%) brightness(0.85);
   box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.6);
   animation: tvPanel 0.7s var(--tv-ease);
   display: flex;
 }
 @keyframes tvPanel { from { opacity: 0; transform: translateX(40px); } }
 .tv-lyrics .lyrics-container { flex: 1; height: 100%; padding: 0 3vw; }
-.tv-lyrics .lyrics-line { font-size: clamp(26px, 2.6vw, 46px); }
+/* Big, legible lines on a TV: sized from the viewport, not the panel */
+.tv-lyrics .lyrics-synced .lyrics-line,
+.tv-lyrics .lyrics-synced .lyrics-main-line { font-size: clamp(34px, 3.3vw, 64px); line-height: 1.22; }
+.tv-lyrics .lyrics-synced .lyrics-line { margin: 0.32em 0; }
 
 /* ---------- Top-left icons ---------- */
 .tv-top {

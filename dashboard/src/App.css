@@ -506,7 +506,7 @@
 .lyrics-line {
   position: relative;
   font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 28px;
+  font-size: clamp(28px, 2.3vw, 40px);
   font-weight: 700;
   line-height: 1.45;
   padding: 10px 16px;
@@ -600,7 +600,7 @@
 }
 
 .lyrics-main-line {
-  font-size: 28px;
+  font-size: clamp(28px, 2.3vw, 40px);
   font-weight: 700;
   line-height: 1.35;
   letter-spacing: -0.025em;
@@ -616,7 +616,7 @@
 .lyrics-word {
   display: inline;
   position: relative;
-  white-space: pre-wrap;
+  white-space: normal;
 }
 
 /* Soft feathered karaoke fill (the edge glides through the word instead of a hard cut) */
@@ -661,7 +661,7 @@
 
 .word-space {
   display: inline;
-  white-space: pre;
+  white-space: normal; /* collapses at line wraps instead of indenting the next line */
   user-select: none;
 }
 

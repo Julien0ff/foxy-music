@@ -364,14 +364,16 @@ function InstrumentalDots({ line, currentTimeMs, isActive }) {
 }
 
 // Visual state of a line from its distance to the active one (Apple Music falloff)
+// Distance-based look of a line (negative = already sung). Only the neighbourhood of the sung line
+// stays readable: one faint line above, three fading lines below, everything else disappears.
+const PAST_LOOK = [null, { opacity: 0.3, blur: 1.2 }, { opacity: 0.08, blur: 2.4 }];
+const NEXT_LOOK = [null, { opacity: 0.55, blur: 0.5 }, { opacity: 0.32, blur: 1.4 }, { opacity: 0.15, blur: 2.4 }];
 function lineVisual(distance, isUserScrolling) {
   if (distance === 0) return { opacity: 1, blur: 0, scale: 1 };
+  if (isUserScrolling) return { opacity: 0.55, blur: 0, scale: 0.97 };
   const d = Math.abs(distance);
-  return {
-    opacity: isUserScrolling ? 0.55 : Math.max(0.1, 0.42 - (d - 1) * 0.07),
-    blur: isUserScrolling ? 0 : Math.min(4, 0.45 + (d - 1) * 0.65),
-    scale: 0.965
-  };
+  const look = (distance < 0 ? PAST_LOOK : NEXT_LOOK)[d] || { opacity: 0, blur: 3.5 };
+  return { ...look, scale: 0.96 };
 }
 
 // Lyrics display component (Cider / Apple Music Sing visual aesthetics & kinetics)
@@ -397,13 +399,14 @@ function LyricsView({ lyrics, currentTimeMs, onSeek, isLoading }) {
     return idx;
   }, [lines, currentTimeMs]);
 
-  // Offset that puts the active line at ~32% of the viewport (layout positions ignore transforms)
+  // Offset that centres the active line vertically, slightly above the middle like Apple Music
+  // (layout positions ignore transforms)
   const computeAutoOffset = useCallback(() => {
     const container = containerRef.current;
     if (!container) return 0;
     const el = lineRefs.current[Math.max(0, activeIndex)];
     if (!el) return 0;
-    return container.clientHeight * 0.32 - el.offsetTop;
+    return container.clientHeight * 0.45 - (el.offsetTop + el.offsetHeight / 2);
   }, [activeIndex]);
 
   // Lines read their position from a CSS variable: updating it never re-renders React
