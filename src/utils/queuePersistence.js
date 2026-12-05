@@ -25,7 +25,7 @@ function snapshot() {
             paused: !!q.player?.paused,
             tracks: q.tracks || [],
             history: (q.history || []).slice(-15),
-            volume: q.volume || 100,
+            volume: q.volume ?? 100,
             loop: !!q.loop,
             autoplay: !!q.autoplay
         };
@@ -84,7 +84,7 @@ async function restore(client) {
             const queue = getQueue(guildId);
             queue.tracks = [saved.currentTrack, ...(saved.tracks || [])].filter(Boolean);
             queue.history = saved.history || [];
-            queue.volume = saved.volume || 100;
+            queue.volume = saved.volume ?? 100;
             queue.loop = saved.loop;
             queue.autoplay = saved.autoplay;
             queue.currentTrack = null;

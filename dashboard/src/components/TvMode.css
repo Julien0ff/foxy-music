@@ -1,0 +1,199 @@
+/* =========================================================
+   TV MODE — full screen player (Cider / Apple Music inspired)
+   ========================================================= */
+.tv-root {
+  --tv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: hidden;
+  background: #07070a;
+  color: #fff;
+  font-family: 'Inter', system-ui, sans-serif;
+  animation: tvIn 0.6s var(--tv-ease);
+}
+@keyframes tvIn { from { opacity: 0; transform: scale(1.03); } }
+.tv-root.is-idle { cursor: none; }
+
+/* ---------- Living background ---------- */
+.tv-bg { position: absolute; inset: 0; overflow: hidden; }
+.tv-bg-layer {
+  position: absolute;
+  width: 150vmax; height: 150vmax;
+  left: 50%; top: 50%;
+  margin: -75vmax 0 0 -75vmax;
+  background-size: cover;
+  background-position: center;
+  filter: blur(90px) saturate(1.8);
+  opacity: 0.75;
+  will-change: transform;
+  animation: tvSpin 60s linear infinite;
+}
+.tv-bg-layer.l1 { width: 90vmax; height: 90vmax; margin: -45vmax 0 0 -45vmax; left: 20%; top: 25%; opacity: 0.6; animation-duration: 45s; animation-direction: reverse; }
+.tv-bg-layer.l2 { width: 80vmax; height: 80vmax; margin: -40vmax 0 0 -40vmax; left: 85%; top: 80%; opacity: 0.55; animation-duration: 38s; }
+@keyframes tvSpin {
+  from { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.15); }
+  to { transform: rotate(360deg) scale(1); }
+}
+.tv-bg-shade { position: absolute; inset: 0; background: radial-gradient(120% 120% at 50% 40%, rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.55)); }
+
+/* ---------- Motion artwork ---------- */
+.tv-motion {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: scale(1.04);
+  transition: opacity 1.2s ease, transform 1.6s var(--tv-ease), width 0.9s var(--tv-ease);
+  -webkit-mask-image: radial-gradient(ellipse 78% 88% at 46% 44%, #000 58%, transparent 100%);
+  mask-image: radial-gradient(ellipse 78% 88% at 46% 44%, #000 58%, transparent 100%);
+}
+.tv-motion.is-ready { opacity: 1; transform: scale(1); }
+.tv-root.with-lyrics .tv-motion { width: 62%; }
+.tv-vignette { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 180px 40px rgba(0, 0, 0, 0.55); }
+
+/* ---------- Static artwork ---------- */
+.tv-artwork-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -54%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  transition: left 0.9s var(--tv-ease);
+}
+.tv-root.with-lyrics .tv-artwork-wrap { left: 28%; }
+.tv-artwork {
+  width: min(52vh, 38vw);
+  aspect-ratio: 1;
+  border-radius: 14px;
+  object-fit: cover;
+  box-shadow: 0 40px 90px -20px rgba(0, 0, 0, 0.7);
+  animation: tvCover 0.9s var(--tv-ease);
+  transition: transform 0.8s var(--tv-ease), box-shadow 0.8s var(--tv-ease);
+}
+.tv-artwork.is-paused { transform: scale(0.88); box-shadow: 0 20px 50px -20px rgba(0, 0, 0, 0.6); }
+.tv-artwork-empty { display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.4); }
+@keyframes tvCover { from { opacity: 0; transform: scale(0.94) translateY(12px); } }
+.tv-artwork-meta { text-align: center; max-width: min(60vh, 42vw); }
+.tv-artwork-meta strong { display: block; font-family: 'Outfit', sans-serif; font-size: clamp(22px, 2.4vw, 34px); line-height: 1.15; }
+.tv-artwork-meta span { display: block; margin-top: 6px; font-size: clamp(15px, 1.3vw, 19px); color: rgba(255, 255, 255, 0.65); }
+
+/* ---------- Lyrics panel (frosted card) ---------- */
+.tv-lyrics {
+  position: absolute;
+  top: 6vh;
+  right: 2.2vw;
+  bottom: 13vh;
+  width: min(46vw, 900px);
+  border-radius: 22px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(40px) saturate(150%);
+  -webkit-backdrop-filter: blur(40px) saturate(150%);
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.6);
+  animation: tvPanel 0.7s var(--tv-ease);
+  display: flex;
+}
+@keyframes tvPanel { from { opacity: 0; transform: translateX(40px); } }
+.tv-lyrics .lyrics-container { flex: 1; height: 100%; padding: 0 3vw; }
+.tv-lyrics .lyrics-line { font-size: clamp(26px, 2.6vw, 46px); }
+
+/* ---------- Top-left icons ---------- */
+.tv-top {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(20, 20, 28, 0.35);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  transition: opacity 0.5s ease, transform 0.5s var(--tv-ease);
+}
+.tv-icon, .tv-ctl {
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+  border-radius: 10px;
+  transition: background 0.2s, color 0.2s, transform 0.2s;
+}
+.tv-icon { width: 36px; height: 36px; }
+.tv-icon:hover, .tv-ctl:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.tv-icon:active, .tv-ctl:active { transform: scale(0.92); }
+.tv-icon:disabled, .tv-ctl:disabled { opacity: 0.35; cursor: default; }
+.tv-icon.active, .tv-ctl.active { color: var(--primary, #ff7a1a); }
+
+/* ---------- Floating control bar ---------- */
+.tv-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 3.2vh;
+  transform: translateX(-50%);
+  width: min(1200px, 92vw);
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  background: rgba(22, 22, 30, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(30px) saturate(160%);
+  -webkit-backdrop-filter: blur(30px) saturate(160%);
+  box-shadow: 0 20px 50px -20px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: opacity 0.5s ease, transform 0.5s var(--tv-ease);
+}
+.tv-root.is-idle .tv-bar { opacity: 0; transform: translate(-50%, 16px); pointer-events: none; }
+.tv-root.is-idle .tv-top { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+.tv-bar-group { display: flex; align-items: center; gap: 4px; }
+.tv-ctl { width: 38px; height: 38px; }
+.tv-play { width: 44px; height: 44px; }
+.tv-time { margin-left: 10px; font-size: 13px; color: rgba(255, 255, 255, 0.6); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.tv-now {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 6px 10px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  overflow: hidden;
+}
+.tv-now img, .tv-now-fallback { width: 36px; height: 36px; border-radius: 6px; object-fit: cover; flex-shrink: 0; display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); }
+.tv-now-text { min-width: 0; display: flex; flex-direction: column; }
+.tv-now-text strong, .tv-now-text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-now-text strong { font-size: 14px; font-weight: 600; }
+.tv-now-text span { font-size: 12px; color: rgba(255, 255, 255, 0.6); }
+.tv-now-progress {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.85);
+  transform-origin: left;
+}
+
+@media (max-width: 900px) {
+  .tv-root.with-lyrics .tv-artwork-wrap { display: none; }
+  .tv-lyrics { left: 3vw; right: 3vw; width: auto; }
+  .tv-root.with-lyrics .tv-motion { width: 100%; }
+  .tv-time { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-bg-layer { animation: none; }
+}

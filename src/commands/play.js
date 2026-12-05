@@ -298,7 +298,7 @@ async function ensureVoiceConnection(client, guildId, targetChannelId = null) {
             });
 
             queue.player = player;
-            if (queue.volume && queue.volume !== 100) {
+            if (typeof queue.volume === "number" && queue.volume !== 100) {
                 player.setGlobalVolume(queue.volume).catch(() => {});
             }
             setupPlayerListeners(player, queue, guildId, client);

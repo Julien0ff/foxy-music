@@ -352,7 +352,7 @@ function App() {
           isPlaying: data.isPlaying,
           position: data.position || 0,
           duration: data.duration || 0,
-          volume: data.volume || 100,
+          volume: data.volume ?? 100,
           loop: data.loop || false
         });
       })
@@ -404,7 +404,7 @@ function App() {
         position: data.position || 0,
         positionTimestamp: toLocalTime(data.positionTimestamp),
         duration: data.duration || 0,
-        volume: data.volume || 100,
+        volume: data.volume ?? 100,
         loop: data.loop || false
       });
     });

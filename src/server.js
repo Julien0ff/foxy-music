@@ -468,6 +468,29 @@ function startServer(client) {
         res.status(400).json({ error: 'No active player' });
     });
 
+    // Cover proxy for the dashboard's share image (canvas needs CORS). Only known artwork CDNs.
+    const IMAGE_HOSTS = /(^|\.)(ytimg\.com|ggpht\.com|googleusercontent\.com|scdn\.co|spotifycdn\.com|mzstatic\.com|dzcdn\.net|sndcdn\.com|discordapp\.com|discordapp\.net)$/i;
+    app.get('/api/image-proxy', async (req, res) => {
+        let target;
+        try {
+            target = new URL(String(req.query.url || ''));
+        } catch {
+            return res.status(400).end();
+        }
+        if (target.protocol !== 'https:' || !IMAGE_HOSTS.test(target.hostname)) return res.status(403).end();
+        try {
+            const upstream = await fetch(target, { redirect: 'error' });
+            const type = upstream.headers.get('content-type') || '';
+            if (!upstream.ok || !type.startsWith('image/')) return res.status(502).end();
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            if (buf.length > 8 * 1024 * 1024) return res.status(413).end();
+            res.set({ 'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
+            res.send(buf);
+        } catch {
+            res.status(502).end();
+        }
+    });
+
     // Reorder the queue (drag & drop in the dashboard)
     app.post('/api/guilds/:id/queue/move', (req, res) => {
         const guildId = req.params.id;
@@ -826,7 +849,7 @@ function startServer(client) {
         const queue = global.queues ? global.queues.get(req.params.id) : null;
         const volume = req.body.volume;
         if (queue && queue.player && volume !== undefined) {
-            queue.volume = Math.max(10, Math.min(200, volume));
+            queue.volume = Math.max(0, Math.min(200, Number(volume) || 0)); // 0 = mute (dashboard M key)
             queue.player.setGlobalVolume(queue.volume);
 
             emitQueue(req.params.id);

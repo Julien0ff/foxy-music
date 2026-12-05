@@ -11,9 +11,16 @@ import {
   Search, 
   Loader2,
   Sparkles,
-  X
+  X,
+  Maximize2,
+  Share2,
+  Keyboard
 } from 'lucide-react';
 import { API_URL } from '../config';
+import TvMode from './TvMode';
+import ShortcutsHelp from './ShortcutsHelp';
+import { shareNowPlaying } from '../shareCard';
+import { notifyNowPlaying } from '../nowPlayingNotify';
 import Hls from 'hls.js';
 
 // Apple Music Style Motion Artwork with Hls.js & graceful fallback
@@ -662,6 +669,11 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
     updateSyncOffset(0);
   };
 
+  // TV mode / shortcuts help
+  const [tvMode, setTvMode] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const closeTv = useCallback(() => setTvMode(false), []);
+
   // Lyrics state
   const [showLyrics, setShowLyrics] = useState(false);
   const [isClosingLyrics, setIsClosingLyrics] = useState(false);
@@ -793,7 +805,7 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
 
   // Load lyrics when lyrics mode is opened
   useEffect(() => {
-    if (showLyrics && currentTrack && lyricsTrackUrl !== currentTrack.url) {
+    if ((showLyrics || tvMode) && currentTrack && lyricsTrackUrl !== currentTrack.url) {
       let active = true;
 
       Promise.resolve().then(() => {
@@ -826,7 +838,7 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
         active = false;
       };
     }
-  }, [showLyrics, currentTrack, guildId, lyricsTrackUrl]);
+  }, [showLyrics, tvMode, currentTrack, guildId, lyricsTrackUrl]);
 
   // Clean up exit timer on unmount
   useEffect(() => {
@@ -838,13 +850,13 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
   // Handle Escape key to close lyrics smoothly
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && (showLyrics || isClosingLyrics)) {
+      if (e.key === 'Escape' && !tvMode && (showLyrics || isClosingLyrics)) {
         if (!isClosingLyrics) handleLyricsToggle();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showLyrics, isClosingLyrics]);
+  }, [showLyrics, isClosingLyrics, tvMode]);
 
   const handlePauseResume = async () => {
     if (!currentTrack) return;
@@ -940,6 +952,96 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
       if (onLyricsToggle) onLyricsToggle(true);
     }
   };
+
+  const setVolumeTo = (newVol) => {
+    const v = Math.max(10, Math.min(200, Math.round(newVol / 10) * 10));
+    handleVolumeChange({ target: { value: String(v) } });
+  };
+  const lastVolumeRef = useRef(100);
+  const toggleMute = async () => {
+    // Lavalink volume 0 = silence; the slider minimum stays 10
+    const muted = volume === 0;
+    const target = muted ? (lastVolumeRef.current || 100) : 0;
+    if (!muted) lastVolumeRef.current = volume || 100;
+    setQueueState(prev => ({ ...prev, volume: target }));
+    try {
+      await fetch(`${API_URL}/api/guilds/${guildId}/volume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ volume: target })
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const lyricsTimeMs = localProgress + syncOffset - audioLatency;
+  const currentLyricText = useMemo(() => {
+    const lines = lyrics?.synced;
+    if (!lines?.length) return null;
+    let text = null;
+    for (const l of lines) {
+      if (l.time <= lyricsTimeMs) text = l.text;
+      else break;
+    }
+    return text;
+  }, [lyrics, lyricsTimeMs]);
+
+  const handleShare = async () => {
+    if (!currentTrack) return;
+    await shareNowPlaying({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      coverUrl: currentTrack.artworkUrl || getYoutubeThumbnail(currentTrack.url),
+      lyric: (showLyrics || tvMode) ? currentLyricText : null
+    }, API_URL);
+  };
+
+  // Keyboard shortcuts (latest handlers read through a ref, listener installed once)
+  const actionsRef = useRef({});
+  useEffect(() => {
+    actionsRef.current = {
+      playPause: handlePauseResume,
+      seekBy: (d) => currentTrack && handleSeek(Math.max(0, Math.min(duration || Infinity, localProgress + d))),
+      volumeBy: (d) => currentTrack && setVolumeTo((volume || 100) + d),
+      mute: () => currentTrack && toggleMute(),
+      skip: handleSkip,
+      loop: handleLoop,
+      lyrics: () => currentTrack && handleLyricsToggle(),
+      tv: () => setTvMode(v => !v),
+      closeTv: () => tvMode && setTvMode(false),
+      share: handleShare,
+      help: () => setShowHelp(v => !v)
+    };
+  });
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      const a = actionsRef.current;
+      const map = {
+        ' ': () => a.playPause(), k: () => a.playPause(),
+        ArrowLeft: () => a.seekBy(e.shiftKey ? -15000 : -5000),
+        ArrowRight: () => a.seekBy(e.shiftKey ? 15000 : 5000),
+        ArrowUp: () => a.volumeBy(10), ArrowDown: () => a.volumeBy(-10),
+        m: () => a.mute(), n: () => a.skip(), r: () => a.loop(), l: () => a.lyrics(),
+        f: () => a.tv(), s: () => a.share(), '?': () => a.help(),
+        Escape: () => a.closeTv()
+      };
+      const fn = map[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+      if (!fn) return;
+      e.preventDefault();
+      fn();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // "Now playing" browser notification on track change
+  useEffect(() => {
+    if (currentTrack) notifyNowPlaying(currentTrack);
+  }, [currentTrack]);
 
   const thumbnail = currentTrack?.artworkUrl || getYoutubeThumbnail(currentTrack?.url);
   const progressPercent = duration > 0 ? Math.min(100, (localProgress / duration) * 100) : 0;
@@ -1042,7 +1144,50 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
           />
           <span style={{ fontSize: '12px', width: '30px' }}>{volume || 100}%</span>
         </div>
+
+        <div className="player-extras">
+          <button className="player-extra-btn" onClick={handleShare} disabled={!currentTrack} title="Partager le titre en image (S)">
+            <Share2 size={16} /> <span>Partager</span>
+          </button>
+          <button className="player-extra-btn" onClick={() => setTvMode(true)} title="Mode TV plein écran (F)">
+            <Maximize2 size={16} /> <span>Mode TV</span>
+          </button>
+          <button className="player-extra-btn icon-only" onClick={() => setShowHelp(true)} title="Raccourcis clavier (?)">
+            <Keyboard size={16} />
+          </button>
+        </div>
       </div>
+
+      {tvMode && (
+        <TvMode
+          track={currentTrack}
+          thumbnail={currentTrack ? (currentTrack.artworkUrl || getYoutubeThumbnail(currentTrack.url)) : null}
+          motionUrl={effectiveMotionUrl}
+          isPlaying={isPlaying}
+          loop={loop}
+          volume={volume}
+          progress={localProgress}
+          duration={duration}
+          onClose={closeTv}
+          onPlayPause={handlePauseResume}
+          onSkip={handleSkip}
+          onRestart={() => handleSeek(0)}
+          onLoop={handleLoop}
+          onSeek={handleSeek}
+          onToggleMute={toggleMute}
+          onShare={handleShare}
+          hasLyrics={!!(lyrics && ((lyrics.synced && lyrics.synced.length) || lyrics.plain)) || lyricsLoading}
+          renderLyrics={() => (
+            <LyricsView
+              lyrics={lyrics}
+              currentTimeMs={lyricsTimeMs}
+              onSeek={handleSeek}
+              isLoading={lyricsLoading}
+            />
+          )}
+        />
+      )}
+      {showHelp && <ShortcutsHelp onClose={() => setShowHelp(false)} />}
 
       {/* Right side: Lyrics Panel */}
       {isLyricsVisible && (
@@ -1165,7 +1310,7 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
           </div>
           <LyricsView
             lyrics={lyrics}
-            currentTimeMs={localProgress + syncOffset - audioLatency}
+            currentTimeMs={lyricsTimeMs}
             onSeek={handleSeek}
             isLoading={lyricsLoading}
           />

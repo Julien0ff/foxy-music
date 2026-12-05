@@ -78,9 +78,20 @@ Avant de commencer, assurez-vous de disposer des éléments suivants :
     # SSL_KEY_PATH=./server.key
     # SSL_CERT_PATH=./server.cert
     CORS_ORIGINS=https://music.thefoxy.me,https://foxymusic.lunaverse.fr   # optionnel, sinon tout est autorisé
+    # Alerte quand YouTube échoue en boucle (webhook Discord). Sans cette variable : MP au propriétaire du bot.
+    ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/...
     ```
 
+    Les files d'attente sont sauvegardées dans `data/queues.json` et reprises au redémarrage (moins de 30 min).
+
 2. Les nœuds Lavalink publics de secours sont dans `src/index.js` (tableau `Nodes`).
+
+### yt-cipher auto-hébergé
+
+Lavalink déchiffre les signatures YouTube via [yt-cipher](https://github.com/kikkia/yt-cipher).
+`docker-compose.lavalink.yml` le lance à côté de Lavalink (réseau Docker interne, aucun port exposé).
+Si Lavalink tourne ailleurs (Pelican), lancez yt-cipher sur l'hôte et pointez `plugins.youtube.remoteCipher.url`
+vers `http://IP_DE_L_HOTE:8001/` (variable `YT_CIPHER_URL` dans `application.yml`).
 
 ## ▶️ Démarrage
 

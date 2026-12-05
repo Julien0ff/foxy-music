@@ -36,7 +36,7 @@ function buildQueueState(queue) {
         position: queue.player ? queue.player.position : 0,
         positionTimestamp: Date.now(),
         duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-        volume: queue.volume || 100,
+        volume: queue.volume ?? 100,
         loop: queue.loop || false,
         skipVotes: queue.skipVotes
             ? { count: queue.skipVotes.voters.size, needed: queue.skipVotes.needed, voters: [...queue.skipVotes.voters] }
