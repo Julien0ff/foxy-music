@@ -522,11 +522,44 @@
   transform-origin: left center;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
+}
+
+/* ================================================
+   SYNCED LYRICS — Apple Music / Cider spring kinetics
+   Lines are positioned with transforms (no scrolling) and move in a
+   staggered wave with a spring curve; blur/opacity depend on distance.
+   ================================================ */
+.lyrics-synced {
+  --lyrics-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+  overflow: hidden;
+  touch-action: none;
+  padding-top: 0;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  .lyrics-synced {
+    /* Critically-damped-ish spring with a tiny overshoot */
+    --lyrics-spring: linear(0, 0.0039, 0.0157, 0.0352, 0.0625 3.2%, 0.1407, 0.25 7.4%, 0.5625 11.8%, 0.7656, 0.8984 17.6%, 0.9775 21.3%, 1.0088 24.6%, 1.0234 28.1%, 1.0249 31.8%, 1.0161 37.5%, 1.0039 45.1%, 0.9995 53.2%, 0.9991 64.4%, 1);
+  }
+}
+
+.lyrics-synced .lyrics-line {
   will-change: transform, opacity, filter;
   transition:
-    transform 0.65s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.95s var(--lyrics-spring),
     opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1),
-    filter 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    filter 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.25s ease;
+}
+
+/* While browsing manually, everything follows the finger/wheel immediately */
+.lyrics-synced.is-user-scrolling .lyrics-line {
+  transition:
+    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.3s ease,
+    filter 0.3s ease,
+    background-color 0.25s ease;
+  transition-delay: 0ms !important;
 }
 
 /* Timestamp hint on line hover */
@@ -545,6 +578,13 @@
   transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   pointer-events: none;
   flex-shrink: 0;
+}
+
+.lyrics-synced .lyrics-seek-hint {
+  position: absolute;
+  right: 100%;
+  top: 14px;
+  margin: 0 -6px 0 0;
 }
 
 .lyrics-line:hover .lyrics-seek-hint {
@@ -579,36 +619,49 @@
   white-space: pre-wrap;
 }
 
+/* Soft feathered karaoke fill (the edge glides through the word instead of a hard cut) */
 .word-fill-text {
-  display: inline;
+  display: inline-block;
+  white-space: pre;
   background: linear-gradient(
     90deg,
     #ffffff 0%,
-    #ffffff var(--word-fill, 0%),
-    rgba(255, 255, 255, 0.32) calc(var(--word-fill, 0%) + 1px),
-    rgba(255, 255, 255, 0.32) 100%
+    #ffffff calc(var(--word-fill, -12%) - 10%),
+    rgba(255, 255, 255, 0.3) calc(var(--word-fill, -12%) + 10%),
+    rgba(255, 255, 255, 0.3) 100%
   );
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
   color: transparent;
-  transition: filter 0.22s ease;
+  will-change: transform;
+  transition: filter 0.35s ease;
 }
 
 .lyrics-word.word-singing .word-fill-text {
-  filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 22px rgba(255, 125, 45, 0.75));
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.55));
 }
 
-.lyrics-word.word-sung .word-fill-text {
-  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.35)) drop-shadow(0 0 14px rgba(255, 125, 45, 0.2));
-}
-
+.lyrics-word.word-sung .word-fill-text,
 .lyrics-word.word-waiting .word-fill-text {
   filter: none;
 }
 
+/* Held notes: each letter swells and glows as it is sung */
+.word-emphasis {
+  display: inline-block;
+  white-space: pre;
+}
+
+.word-fill-text.word-letter {
+  transform-origin: center 70%;
+  filter: drop-shadow(0 0 calc(var(--glow, 0) * 14px) rgba(255, 255, 255, calc(var(--glow, 0) * 0.85)));
+  transition: none;
+}
+
 .word-space {
   display: inline;
+  white-space: pre;
   user-select: none;
 }
 
@@ -648,72 +701,13 @@
   color: rgba(255, 255, 255, 0.75);
 }
 
-/* Line states (Apple Music Sing / Cider Aesthetics) */
-@keyframes lineEntranceBloom {
-  0% {
-    opacity: 0.44;
-    transform: scale(0.985) translateY(5px);
-    filter: blur(0.8px);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1.03) translateY(0);
-    filter: blur(0px);
-  }
-}
-
+/* Line states: opacity / blur / scale are driven inline by distance to the active line */
 .lyrics-line.lyrics-active {
-  opacity: 1 !important;
-  transform: scale(1.03) translateY(0) translateZ(0) !important;
-  filter: blur(0px) !important;
   cursor: default;
-  background: transparent !important;
-  animation: lineEntranceBloom 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .lyrics-line.lyrics-active .lyrics-seek-hint {
   display: none;
-}
-
-/* Past lines fade away smoothly (focus stays on the singing) */
-.lyrics-line.lyrics-prev {
-  opacity: 0.28;
-  transform: scale(0.97) translateY(-3px) translateZ(0);
-  filter: blur(0.6px);
-}
-
-.lyrics-line.lyrics-past {
-  opacity: 0.12;
-  transform: scale(0.94) translateY(-6px) translateZ(0);
-  filter: blur(1.2px);
-  pointer-events: none;
-}
-
-/* Upcoming lines: subtle whisper ahead */
-.lyrics-line.lyrics-next {
-  opacity: 0.44;
-  transform: scale(0.985) translateY(3px) translateZ(0);
-  filter: blur(0.5px);
-}
-
-.lyrics-line.lyrics-future {
-  opacity: 0.16;
-  transform: scale(0.94) translateY(6px) translateZ(0);
-  filter: blur(1.2px);
-}
-
-/* Past instrumental line softly dimmed without layout shift */
-.lyrics-line.lyrics-instrumental-past {
-  opacity: 0.12 !important;
-  transform: scale(0.92) translateZ(0) !important;
-  pointer-events: none;
-}
-
-/* Intro instrumental: heavily frost future lines so focus is 100% on intro */
-.lyrics-line.lyrics-intro-frosted {
-  opacity: 0.04 !important;
-  transform: scale(0.92) translateZ(0) !important;
-  pointer-events: none;
 }
 
 .lyrics-line.lyrics-blank {
@@ -721,17 +715,11 @@
   cursor: default;
 }
 
-.lyrics-line.lyrics-blank:hover {
-  transform: none;
-  background: transparent;
-}
-
-/* Hover brings any line to crystal focus */
-.lyrics-line:hover {
-  opacity: 0.95 !important;
-  filter: blur(0px) !important;
-  transform: translateX(8px) scale(0.99) translateZ(0) !important;
-  background: rgba(255, 255, 255, 0.05);
+/* Hover: soft rounded highlight and full focus, without touching the position transform */
+.lyrics-synced .lyrics-line:not(.lyrics-active):hover {
+  opacity: 0.9 !important;
+  filter: none !important;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 /* ================================================
@@ -760,44 +748,21 @@
   transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.lyrics-line.lyrics-active .cider-dots-container {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 4px 20px rgba(255, 120, 50, 0.2);
-  transform: scale(1.02);
+.cider-dots-container {
+  will-change: transform, opacity;
+  transform-origin: left center;
+  transition: background 0.4s ease, border-color 0.4s ease;
 }
 
 .cider-dot {
-  width: 7px;
-  height: 7px;
+  --dot-fill: 0;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.7);
-  animation: ciderDotWave 1.4s infinite ease-in-out;
-}
-
-.cider-dot.dot-1 {
-  animation-delay: 0s;
-}
-
-.cider-dot.dot-2 {
-  animation-delay: 0.22s;
-}
-
-.cider-dot.dot-3 {
-  animation-delay: 0.44s;
-}
-
-@keyframes ciderDotWave {
-  0%, 100% {
-    transform: translateY(0) scale(0.85);
-    opacity: 0.4;
-  }
-  50% {
-    transform: translateY(-4px) scale(1.2);
-    opacity: 1;
-    box-shadow: 0 0 12px #ffffff, 0 0 20px rgba(255, 120, 50, 0.7);
-  }
+  opacity: calc(0.28 + var(--dot-fill) * 0.72);
+  transform: scale(calc(0.82 + var(--dot-fill) * 0.18));
+  box-shadow: 0 0 calc(var(--dot-fill) * 12px) rgba(255, 255, 255, calc(var(--dot-fill) * 0.8));
 }
 
 /* Explicit Close Button in Top Bar */
@@ -871,6 +836,14 @@
   -webkit-backdrop-filter: blur(20px);
   animation: popUpBounce 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275);
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lyrics-synced .cider-resync-pill {
+  position: absolute;
+  bottom: 22%;
+  left: 50%;
+  margin: 0;
+  translate: -50% 0;
 }
 
 .cider-resync-pill:hover {
@@ -1724,5 +1697,18 @@
   .btn-secondary {
     width: 40px;
     height: 40px;
+  }
+}
+
+/* Accessibility: no spring / wave / letter swell when reduced motion is requested */
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-synced .lyrics-line {
+    transition: opacity 0.2s linear, filter 0.2s linear !important;
+    transition-delay: 0ms !important;
+  }
+  .word-fill-text,
+  .word-emphasis,
+  .cider-dots-container {
+    transform: none !important;
   }
 }

@@ -10,8 +10,10 @@ const {
     getQueue,
     ensureVoiceConnection,
     setupPlayerListeners: attachPlayerListeners,
-    safePlayTrack
+    safePlayTrack,
+    playNext
 } = require('./commands/play');
+const { isExternalMusicUrl, resolveExternalLink, trackToSearch } = require('./utils/externalLinks');
 
 function startServer(client) {
     const app = express();
@@ -525,10 +527,37 @@ function startServer(client) {
 
             let finalQuery = query;
             let shouldForceFinalQuery = false;
+            let externalTrack = null;
 
             if (!query.startsWith('http')) {
                 finalQuery = `ytmsearch:${query}`;
                 shouldForceFinalQuery = true;
+            } else if (isExternalMusicUrl(query)) {
+                // Spotify / Apple Music / Deezer -> search query (or track list) playable on every node
+                const external = await resolveExternalLink(query);
+                if (external?.list) {
+                    const { name, tracks } = external.list;
+                    if (!tracks?.length) return res.status(404).json({ error: 'No tracks in playlist' });
+                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true })));
+                    if (!queue.currentTrack) await playNext(guildId, client);
+                    else if (global.io) {
+                        global.io.to(`queue_${guildId}`).emit('queue_update', {
+                            currentTrack: queue.currentTrack,
+                            tracks: queue.tracks,
+                            isPlaying: queue.player && !queue.player.paused,
+                            position: queue.player ? queue.player.position : 0,
+                            duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
+                            volume: queue.volume || 100,
+                            loop: queue.loop || false
+                        });
+                    }
+                    return res.json({ success: true, playlist: { name, count: tracks.length } });
+                }
+                if (external?.track) {
+                    externalTrack = external.track;
+                    finalQuery = `ytmsearch:${trackToSearch(externalTrack)}`;
+                    shouldForceFinalQuery = true;
+                }
             }
 
             const playerNode = queue.player?.node;
@@ -578,7 +607,7 @@ function startServer(client) {
                 url: track.info.uri,
                 encoded: track.encoded,
                 duration: track.info.length,
-                artworkUrl: track.info.artworkUrl || null,
+                artworkUrl: externalTrack?.artworkUrl || track.info.artworkUrl || null,
                 nodeName: resolvedNode?.name
             };
 

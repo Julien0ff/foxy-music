@@ -200,7 +200,16 @@ function prepareLyricsLines(syncedLines) {
   return processed;
 }
 
-// Render line words with smooth karaoke wave animation (zero-layout shift, identical DOM structure across states)
+// Smoothstep helper (0..1)
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const smooth = (v) => { const t = clamp01(v); return t * t * (3 - 2 * t); };
+
+// Word is "held" long enough to get the Apple Music per-letter glow/swell emphasis
+const EMPHASIS_MIN_MS = 1000;
+const EMPHASIS_MAX_LETTERS = 12;
+
+// Karaoke words: soft-edged gradient fill, words float up as they are sung,
+// long held words get a letter-by-letter swell + glow (Apple Music Sing / Cider style)
 function LyricWords({ line, currentTimeMs, lineStatus }) {
   const words = line?.words;
   if (!words || words.length === 0) return null;
@@ -210,16 +219,13 @@ function LyricWords({ line, currentTimeMs, lineStatus }) {
 
   const totalWeight = line.totalWeight || 1;
   const charWeights = line.charWeights;
+  const vocalDuration = Math.max(1600, Math.min(6500, line.vocalEndTime ? (line.vocalEndTime - line.time) : (line.endTime - line.time)));
 
   let lineProgress = 0;
   if (isActive) {
-    const vocalDuration = Math.max(1600, Math.min(6500, line.vocalEndTime ? (line.vocalEndTime - line.time) : (line.endTime - line.time)));
-    const elapsed = Math.max(0, currentTimeMs - line.time);
-    lineProgress = Math.min(1, elapsed / vocalDuration);
+    lineProgress = clamp01(Math.max(0, currentTimeMs - line.time) / vocalDuration);
   } else if (isPast) {
     lineProgress = 1;
-  } else {
-    lineProgress = 0;
   }
 
   let cumWeight = 0;
@@ -227,33 +233,56 @@ function LyricWords({ line, currentTimeMs, lineStatus }) {
     <span className="lyrics-words-wrapper">
       {words.map((word, k) => {
         const startFraction = cumWeight / totalWeight;
-        const wordWeight = charWeights[k];
-        cumWeight += wordWeight;
+        cumWeight += charWeights[k];
         const endFraction = cumWeight / totalWeight;
 
-        let wordProgress = 0;
-        let status = 'word-waiting';
-        if (lineProgress >= endFraction) {
-          wordProgress = 1;
-          status = 'word-sung';
-        } else if (lineProgress > startFraction) {
-          wordProgress = (lineProgress - startFraction) / (endFraction - startFraction);
-          status = 'word-singing';
-        }
+        const wordProgress = isActive
+          ? clamp01((lineProgress - startFraction) / (endFraction - startFraction))
+          : (isPast ? 1 : 0);
+        const status = wordProgress >= 1 ? 'word-sung' : wordProgress > 0 ? 'word-singing' : 'word-waiting';
 
-        const fillPercent = (Math.min(1, Math.max(0, wordProgress)) * 100).toFixed(1);
+        // Feathered fill edge: map 0..1 to -12%..112% so the soft edge fully enters and exits the word
+        const fill = (wordProgress * 124 - 12).toFixed(1);
+        // Float: the word rises while it is being sung and stays slightly lifted afterwards
+        const lift = isActive ? -2.5 * smooth(wordProgress * 1.4) : 0;
+
+        const wordDurationMs = (endFraction - startFraction) * vocalDuration;
+        const letters = Array.from(word);
+        const emphasize = isActive && wordDurationMs >= EMPHASIS_MIN_MS && letters.length <= EMPHASIS_MAX_LETTERS;
 
         return (
           <span key={k} className={`lyrics-word ${status}`}>
-            <span
-              className="word-fill-text"
-              style={{
-                '--word-fill': `${fillPercent}%`
-              }}
-            >
-              {word}
-            </span>
-            {k < words.length - 1 && <span className="word-space">&nbsp;</span>}
+            {emphasize ? (
+              <span className="word-emphasis" style={{ transform: `translateY(${lift.toFixed(2)}px)` }}>
+                {letters.map((ch, li) => {
+                  const lp = clamp01(wordProgress * letters.length - li);
+                  // Bell curve: letter swells while it is being sung, then settles
+                  const bell = Math.sin(Math.PI * clamp01(wordProgress * letters.length - li + 0.5) );
+                  const swell = wordProgress > 0 && wordProgress < 1 ? bell : 0;
+                  return (
+                    <span
+                      key={li}
+                      className="word-fill-text word-letter"
+                      style={{
+                        '--word-fill': `${(lp * 124 - 12).toFixed(1)}%`,
+                        '--glow': swell.toFixed(3),
+                        transform: `translateY(${(-1.5 * swell).toFixed(2)}px) scale(${(1 + 0.07 * swell).toFixed(3)})`
+                      }}
+                    >
+                      {ch}
+                    </span>
+                  );
+                })}
+              </span>
+            ) : (
+              <span
+                className="word-fill-text"
+                style={{ '--word-fill': `${fill}%`, transform: `translateY(${lift.toFixed(2)}px)` }}
+              >
+                {word}
+              </span>
+            )}
+            {k < words.length - 1 && <span className="word-space"> </span>}
           </span>
         );
       })}
@@ -261,97 +290,128 @@ function LyricWords({ line, currentTimeMs, lineStatus }) {
   );
 }
 
+// Instrumental break: three dots fill one after another with the break progress,
+// the group breathes, then shrinks away right before the vocals come back
+function InstrumentalDots({ line, currentTimeMs, isActive }) {
+  const span = Math.max(1, line.endTime - line.time);
+  const p = isActive ? clamp01((currentTimeMs - line.time) / span) : 0;
+  const breathe = isActive ? 1 + 0.06 * Math.sin((currentTimeMs / 1000) * Math.PI * 1.1) : 1;
+  const exit = isActive ? 1 - smooth((p - 0.88) / 0.12) : 1;
+  return (
+    <div className="cider-dots-container" style={{ transform: `scale(${(breathe * exit).toFixed(3)})`, opacity: exit.toFixed(3) }}>
+      {[0, 1, 2].map(d => (
+        <span
+          key={d}
+          className="cider-dot"
+          style={{ '--dot-fill': (isActive ? smooth(p * 3.3 - d) : 0).toFixed(3) }}
+        />
+      ))}
+    </div>
+  );
+}
+
+// Visual state of a line from its distance to the active one (Apple Music falloff)
+function lineVisual(distance, isUserScrolling) {
+  if (distance === 0) return { opacity: 1, blur: 0, scale: 1 };
+  const d = Math.abs(distance);
+  return {
+    opacity: isUserScrolling ? 0.55 : Math.max(0.1, 0.42 - (d - 1) * 0.07),
+    blur: isUserScrolling ? 0 : Math.min(4, 0.45 + (d - 1) * 0.65),
+    scale: 0.965
+  };
+}
+
 // Lyrics display component (Cider / Apple Music Sing visual aesthetics & kinetics)
 function LyricsView({ lyrics, currentTimeMs, onSeek, isLoading }) {
   const containerRef = useRef(null);
-  const activeLineRef = useRef(null);
-  const scrollAnimRef = useRef(null);
+  const lineRefs = useRef([]);
   const [isUserScrolling, setIsUserScrolling] = useState(false);
+  const offsetRef = useRef(0);
   const userScrollTimeoutRef = useRef(null);
+  const touchYRef = useRef(null);
 
   // Stable pre-processed lines list
-  const lines = useMemo(() => {
-    return prepareLyricsLines(lyrics?.synced);
-  }, [lyrics]);
+  const lines = useMemo(() => prepareLyricsLines(lyrics?.synced), [lyrics]);
 
   // Find index of currently active lyric line
   const activeIndex = useMemo(() => {
     if (!lines || lines.length === 0) return -1;
     let idx = -1;
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].time <= currentTimeMs) {
-        idx = i;
-      } else {
-        break;
-      }
+      if (lines[i].time <= currentTimeMs) idx = i;
+      else break;
     }
     return idx;
   }, [lines, currentTimeMs]);
 
-  // Smooth 60fps quartic easing auto-scroll centering active line at ~36% viewport height
-  const scrollToActive = useCallback((smooth = true) => {
-    if (!containerRef.current || !activeLineRef.current) return;
+  // Offset that puts the active line at ~32% of the viewport (layout positions ignore transforms)
+  const computeAutoOffset = useCallback(() => {
     const container = containerRef.current;
-    const activeEl = activeLineRef.current;
-    const containerHeight = container.clientHeight;
-    const targetScroll = activeEl.offsetTop - (containerHeight * 0.36);
+    if (!container) return 0;
+    const el = lineRefs.current[Math.max(0, activeIndex)];
+    if (!el) return 0;
+    return container.clientHeight * 0.32 - el.offsetTop;
+  }, [activeIndex]);
 
-    // Cancel previous scroll animation so multiple line transitions never conflict
-    if (scrollAnimRef.current) {
-      cancelAnimationFrame(scrollAnimRef.current);
-      scrollAnimRef.current = null;
-    }
-
-    if (!smooth) {
-      container.scrollTop = Math.max(0, targetScroll);
-      return;
-    }
-
-    const startScroll = container.scrollTop;
-    const distance = Math.max(0, targetScroll) - startScroll;
-    if (Math.abs(distance) < 2) return;
-
-    const startTime = performance.now();
-    const duration = 750;
-    const easeOutQuart = (t) => 1 - Math.pow(1 - t, 4);
-
-    const step = (now) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / duration);
-      container.scrollTop = startScroll + distance * easeOutQuart(progress);
-      if (progress < 1) {
-        scrollAnimRef.current = requestAnimationFrame(step);
-      } else {
-        scrollAnimRef.current = null;
-      }
-    };
-    scrollAnimRef.current = requestAnimationFrame(step);
+  // Lines read their position from a CSS variable: updating it never re-renders React
+  const applyOffset = useCallback((value) => {
+    offsetRef.current = value;
+    containerRef.current?.style.setProperty('--lyrics-offset', `${value.toFixed(1)}px`);
   }, []);
 
-  // Center active line whenever activeIndex changes
+  // Re-anchor on every line change and on resize (lines move with a staggered spring, no scrolling)
   useEffect(() => {
-    if (!isUserScrolling && activeIndex >= 0) {
-      scrollToActive(true);
-    }
-  }, [activeIndex, isUserScrolling, scrollToActive]);
+    if (isUserScrolling) return;
+    applyOffset(computeAutoOffset());
+  }, [computeAutoOffset, applyOffset, isUserScrolling, lines]);
 
-  // Only detach auto-sync when the user physically touches or wheels the list
-  const handleUserInteraction = () => {
-    if (scrollAnimRef.current) {
-      cancelAnimationFrame(scrollAnimRef.current);
-      scrollAnimRef.current = null;
-    }
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (!isUserScrolling) applyOffset(computeAutoOffset());
+    });
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [computeAutoOffset, applyOffset, isUserScrolling]);
+
+  useEffect(() => () => clearTimeout(userScrollTimeoutRef.current), []);
+
+  const clampOffset = useCallback((value) => {
+    const container = containerRef.current;
+    const last = lineRefs.current[lines.length - 1];
+    if (!container || !last) return value;
+    const max = container.clientHeight * 0.45;
+    const min = container.clientHeight * 0.45 - (last.offsetTop + last.offsetHeight);
+    return Math.min(max, Math.max(min, value));
+  }, [lines.length]);
+
+  // Manual browsing: wheel / touch move all lines together, auto-sync resumes after 4.5s
+  const startUserScroll = () => {
     setIsUserScrolling(true);
-    if (userScrollTimeoutRef.current) clearTimeout(userScrollTimeoutRef.current);
-    userScrollTimeoutRef.current = setTimeout(() => {
-      setIsUserScrolling(false);
-    }, 4500);
+    clearTimeout(userScrollTimeoutRef.current);
+    userScrollTimeoutRef.current = setTimeout(() => setIsUserScrolling(false), 4500);
+  };
+
+  const handleWheel = (e) => {
+    startUserScroll();
+    const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    applyOffset(clampOffset(offsetRef.current - delta));
+  };
+
+  const handleTouchStart = (e) => { touchYRef.current = e.touches[0].clientY; };
+  const handleTouchMove = (e) => {
+    if (touchYRef.current == null) return;
+    const y = e.touches[0].clientY;
+    const delta = touchYRef.current - y;
+    touchYRef.current = y;
+    startUserScroll();
+    applyOffset(clampOffset(offsetRef.current - delta));
   };
 
   const handleManualResync = () => {
+    clearTimeout(userScrollTimeoutRef.current);
     setIsUserScrolling(false);
-    if (userScrollTimeoutRef.current) clearTimeout(userScrollTimeoutRef.current);
-    scrollToActive(true);
   };
 
   if (isLoading) {
@@ -374,79 +434,59 @@ function LyricsView({ lyrics, currentTimeMs, onSeek, isLoading }) {
     );
   }
 
-  // Synced lyrics view (Cider dynamic kinetic blur effect)
+  // Synced lyrics view
   if (lines && lines.length > 0) {
     const isIntroActive = activeIndex === 0 && lines[0].isInstrumental;
+    const anchor = Math.max(0, activeIndex);
 
     return (
       <div
-        className="lyrics-container"
+        className={`lyrics-container lyrics-synced ${isUserScrolling ? 'is-user-scrolling' : ''}`}
         ref={containerRef}
-        onWheel={handleUserInteraction}
-        onTouchMove={handleUserInteraction}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
       >
-        <div className="lyrics-padding-top" />
-
         {lines.map((line, i) => {
-          const isPast = i < activeIndex;
+          const distance = i - anchor;
           const isActive = i === activeIndex;
-          const isPrev = i === activeIndex - 1;
-          const isOlderPast = i < activeIndex - 1;
-          const isNext = i === activeIndex + 1;
-          const isFuture = i > activeIndex + 1;
+          const isPast = i < activeIndex;
+          const vis = lineVisual(activeIndex < 0 ? i + 1 : distance, isUserScrolling);
+          // Wave: lines above move first, lines below follow one after another
+          const delay = isUserScrolling ? 0 : Math.min(520, Math.max(0, distance + 1) * 55);
+          const frosted = isIntroActive && i > 0 && !isUserScrolling;
 
-          // Past instrumental breaks do not abruptly vanish; they softly fade
+          const style = {
+            transform: `translate3d(0, var(--lyrics-offset, 0px), 0) scale(${vis.scale})`,
+            opacity: frosted ? 0.06 : vis.opacity,
+            filter: vis.blur > 0 ? `blur(${(frosted ? 3 : vis.blur).toFixed(2)}px)` : 'none',
+            transitionDelay: `${delay}ms, ${delay}ms, ${delay}ms`
+          };
+
           if (line.isInstrumental) {
             return (
               <div
                 key={`inst-${line.time}`}
-                ref={isActive ? activeLineRef : null}
-                className={`lyrics-line lyrics-instrumental-line ${
-                  isActive ? 'lyrics-active' : isPast ? 'lyrics-instrumental-past' : 'lyrics-future'
-                }`}
+                ref={el => { lineRefs.current[i] = el; }}
+                className={`lyrics-line lyrics-instrumental-line ${isActive ? 'lyrics-active' : ''}`}
+                style={style}
                 onClick={() => onSeek && onSeek(Math.max(0, line.endTime - 600))}
                 title="Cliquer pour avancer vers le chant"
               >
-                <div className="cider-dots-container">
-                  <span className="cider-dot dot-1" />
-                  <span className="cider-dot dot-2" />
-                  <span className="cider-dot dot-3" />
-                </div>
+                <InstrumentalDots line={line} currentTimeMs={currentTimeMs} isActive={isActive} />
               </div>
             );
           }
 
-          let lineClass = 'lyrics-line';
-          let lineStatus = 'future';
-          if (isActive) {
-            lineClass += ' lyrics-active';
-            lineStatus = 'active';
-          } else if (isNext) {
-            lineClass += ' lyrics-next';
-            lineStatus = 'next';
-          } else if (isFuture) {
-            lineClass += ' lyrics-future';
-            lineStatus = 'future';
-          } else if (isPrev) {
-            lineClass += ' lyrics-prev';
-            lineStatus = 'prev';
-          } else if (isOlderPast) {
-            lineClass += ' lyrics-past';
-            lineStatus = 'past';
-          }
-
-          // When intro instrumental is playing, softly frost all following lines
-          if (isIntroActive && i > 0) {
-            lineClass += ' lyrics-intro-frosted';
-          }
-
-          const { isOnlyBacking, main, backing } = line.parsed || { main: line.text, backing: [] };
+          const lineStatus = isActive ? 'active' : isPast ? (i === activeIndex - 1 ? 'prev' : 'past') : 'future';
+          const { isOnlyBacking, backing } = line.parsed || { backing: [] };
 
           return (
             <div
               key={`line-${line.time}`}
-              ref={isActive ? activeLineRef : null}
-              className={lineClass}
+              ref={el => { lineRefs.current[i] = el; }}
+              className={`lyrics-line ${isActive ? 'lyrics-active' : ''}`}
+              style={style}
               onClick={() => onSeek && onSeek(line.time)}
               title="Cliquer pour écouter à partir d'ici"
             >
@@ -457,11 +497,7 @@ function LyricsView({ lyrics, currentTimeMs, onSeek, isLoading }) {
                 ) : (
                   <>
                     <div className="lyrics-main-line">
-                      <LyricWords
-                        line={line}
-                        currentTimeMs={currentTimeMs}
-                        lineStatus={lineStatus}
-                      />
+                      <LyricWords line={line} currentTimeMs={currentTimeMs} lineStatus={lineStatus} />
                     </div>
                     {backing && backing.length > 0 && (
                       <div className="lyrics-backing-sub">
@@ -476,8 +512,6 @@ function LyricsView({ lyrics, currentTimeMs, onSeek, isLoading }) {
             </div>
           );
         })}
-
-        <div className="lyrics-padding-bottom" />
 
         {/* Floating Resync Pill button when manually scrolled */}
         {isUserScrolling && activeIndex >= 0 && (

@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { updatePanel } = require('../utils/panelUpdater');
 const PlaylistParser = require('../utils/playlistParser');
+const { isExternalMusicUrl, resolveExternalLink, trackToSearch } = require('../utils/externalLinks');
 
 // Store queues per guild
 if (!global.queues) global.queues = new Map();
@@ -680,7 +681,34 @@ module.exports = {
         try {
             let finalQuery = query;
             let shouldForceFinalQuery = false;
-            
+            let externalTrack = null;
+
+            // Spotify / Apple Music / Deezer: convert to a search (or a track list) so every node can play it
+            if (query.startsWith('http') && isExternalMusicUrl(query)) {
+                const external = await resolveExternalLink(query);
+                if (external?.list) {
+                    const { name, tracks } = external.list;
+                    if (!tracks || tracks.length === 0) {
+                        return interaction.followUp('❌ No tracks found in the playlist!');
+                    }
+                    const isAlreadyPlaying = !!queue.currentTrack;
+                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true })));
+                    if (!isAlreadyPlaying) {
+                        const nowPlaying = await playNext(interaction.guild.id, interaction.client);
+                        return interaction.followUp(nowPlaying
+                            ? `🦊 Now playing playlist: **${name}** (${tracks.length} tracks). Current: **${nowPlaying.title}**`
+                            : '❌ Failed to play the track.');
+                    }
+                    updatePanel(interaction.client, interaction.guild.id);
+                    return interaction.followUp(`🦊 Added playlist **${name}** to queue (${tracks.length} tracks).`);
+                }
+                if (external?.track) {
+                    externalTrack = external.track;
+                    finalQuery = `ytmsearch:${trackToSearch(externalTrack)}`;
+                    shouldForceFinalQuery = true;
+                }
+            }
+
             if (!query.startsWith('http')) {
                 finalQuery = `ytmsearch:${query}`;
                 shouldForceFinalQuery = true;
@@ -776,7 +804,7 @@ module.exports = {
                 url: trackToPlay.info.uri, 
                 encoded: trackToPlay.encoded,
                 duration: trackToPlay.info.length,
-                artworkUrl: trackToPlay.info.artworkUrl || null,
+                artworkUrl: externalTrack?.artworkUrl || trackToPlay.info.artworkUrl || null,
                 nodeName: resolvedNode.name
             };
 
