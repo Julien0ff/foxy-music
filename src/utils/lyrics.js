@@ -33,6 +33,44 @@ function extractArtistAndTitle(rawTitle) {
     return { artist: '', track: cleanTitle(rawTitle) };
 }
 
+function tagToMs(min, sec, frac) {
+    let ms = 0;
+    if (frac) {
+        if (frac.length === 1) ms = parseInt(frac, 10) * 100;
+        else if (frac.length === 2) ms = parseInt(frac, 10) * 10;
+        else ms = parseInt(frac.slice(0, 3), 10);
+    }
+    return (parseInt(min, 10) * 60 + parseInt(sec, 10)) * 1000 + ms;
+}
+
+/**
+ * Enhanced LRC (A2 extension): "<mm:ss.xx>Word <mm:ss.xx>word" inside a line gives
+ * the real start of every word or syllable. Returns { text, syllables } or null.
+ * Each syllable keeps its trailing space so the dashboard can rebuild the words.
+ */
+function parseWordTags(text, globalOffset) {
+    const tagRegex = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g;
+    const tags = [];
+    let m;
+    while ((m = tagRegex.exec(text)) !== null) {
+        tags.push({ time: tagToMs(m[1], m[2], m[3]) + globalOffset, index: m.index, end: m.index + m[0].length });
+    }
+    if (tags.length === 0) return null;
+
+    const syllables = [];
+    for (let i = 0; i < tags.length; i++) {
+        const segment = text.slice(tags[i].end, tags[i + 1] ? tags[i + 1].index : text.length);
+        if (!segment.trim()) continue; // a trailing tag only marks the end of the previous word
+        syllables.push({
+            text: segment,
+            start: tags[i].time,
+            end: tags[i + 1] ? tags[i + 1].time : null
+        });
+    }
+    if (syllables.length === 0) return null;
+    return { text: syllables.map(s => s.text).join('').replace(/\s+/g, ' ').trim(), syllables };
+}
+
 /**
  * Parse le format LRC en un tableau d'objets { time (ms), text }
  * Format LRC : [mm:ss.xx] Texte de la ligne
@@ -76,12 +114,14 @@ function parseLrc(lrcText) {
         }
         timestampRegex.lastIndex = 0;
 
-        const text = trimmed.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, '').trim();
+        const rawText = trimmed.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, '').trim();
+        const wordSync = timestamps.length === 1 ? parseWordTags(rawText, globalOffset) : null;
+        const text = wordSync ? wordSync.text : rawText.replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim();
 
         if (text && timestamps.length > 0) {
             for (const t of timestamps) {
                 if (t >= 0) {
-                    lines.push({ time: t, text });
+                    lines.push(wordSync ? { time: t, text, syllables: wordSync.syllables } : { time: t, text });
                 }
             }
         }
@@ -159,7 +199,11 @@ async function fetchLyrics(trackTitle, artistName = '', durationMs = 0) {
                         if (targetSec > 0) {
                             syncedResults.sort((a, b) => Math.abs((a.duration || 0) - targetSec) - Math.abs((b.duration || 0) - targetSec));
                         }
-                        best = syncedResults.find(r => r.trackName && r.trackName.toLowerCase().includes(finalTrack.toLowerCase()))
+                        const nameMatches = r => r.trackName && r.trackName.toLowerCase().includes(finalTrack.toLowerCase());
+                        const durationOk = r => !targetSec || Math.abs((r.duration || 0) - targetSec) <= 3;
+                        // Prefer word-timed (enhanced LRC) versions when one matches as well
+                        best = syncedResults.find(r => nameMatches(r) && durationOk(r) && /<\d{1,3}:\d{2}/.test(r.syncedLyrics))
+                            || syncedResults.find(nameMatches)
                             || syncedResults[0];
                     } else {
                         best = results.find(r => r.plainLyrics) || results[0];
@@ -170,13 +214,16 @@ async function fetchLyrics(trackTitle, artistName = '', durationMs = 0) {
 
         if (!best) return null;
 
+        const synced = best.syncedLyrics ? parseLrc(best.syncedLyrics) : [];
         return {
             title: best.trackName || finalTrack,
             artist: best.artistName || '',
             album: best.albumName || '',
             duration: best.duration || 0,
             plain: best.plainLyrics || null,
-            synced: best.syncedLyrics ? parseLrc(best.syncedLyrics) : []
+            synced,
+            wordSynced: synced.some(l => l.syllables),
+            source: 'lrclib'
         };
 
     } catch (e) {

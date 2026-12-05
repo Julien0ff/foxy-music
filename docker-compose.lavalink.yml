@@ -8,11 +8,25 @@ services:
     environment:
       - _JAVA_OPTIONS=-Xmx1G
       - LAVALINK_SERVER_PASSWORD=${LAVALINK_PASS:?LAVALINK_PASS manquant dans .env}
+      - YT_CIPHER_URL=http://yt-cipher:8001/
     volumes:
       - ./application.yml:/opt/Lavalink/application.yml
       - ./lavalink-plugins:/opt/Lavalink/plugins
     ports:
       - "2333:2333"
+    depends_on:
+      - yt-cipher
+    networks:
+      - lavalink-network
+
+  # YouTube signature deciphering for the youtube-source plugin (github.com/kikkia/yt-cipher).
+  # Only reachable from the Docker network: no port published, so no API token is needed.
+  yt-cipher:
+    build: https://github.com/kikkia/yt-cipher.git
+    container_name: foxy-yt-cipher
+    restart: unless-stopped
+    environment:
+      - OVERRIDE_PLAYER_VARIANT=IAS
     networks:
       - lavalink-network
 

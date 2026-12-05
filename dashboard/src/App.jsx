@@ -132,6 +132,7 @@ function App() {
   const activePage = getActivePage();
 
   const [token, setToken] = useState(getInitialToken);
+  const clockOffsetRef = useRef(0);
   const [user, setUser] = useState(null);
   const [botInfo, setBotInfo] = useState(null);
   const [sharedGuilds, setSharedGuilds] = useState([]);
@@ -368,17 +369,40 @@ function App() {
 
     const socket = io(API_URL);
 
+    // Server timestamps -> local clock (lyrics sync must not depend on network latency)
+    const toLocalTime = (serverTs) => (typeof serverTs === 'number' ? serverTs - clockOffsetRef.current : Date.now());
+
+    const syncClock = async () => {
+      let best = null;
+      for (let i = 0; i < 5; i++) {
+        const t0 = Date.now();
+        const serverNow = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(null), 2000);
+          socket.emit('clock_sync', t0, (ts) => { clearTimeout(timer); resolve(ts); });
+        });
+        const t1 = Date.now();
+        if (typeof serverNow !== 'number') continue;
+        const rtt = t1 - t0;
+        if (!best || rtt < best.rtt) best = { rtt, offset: serverNow - (t0 + t1) / 2 };
+      }
+      if (best) clockOffsetRef.current = best.offset;
+    };
+
     socket.on('connect', () => {
       console.log('Connected to Foxy Music API');
       socket.emit('subscribe_queue', selectedGuildId);
+      syncClock();
     });
 
     socket.on('queue_update', (data) => {
       setQueueState({
         currentTrack: data.currentTrack,
         tracks: data.tracks || [],
+        history: data.history || [],
+        skipVotes: data.skipVotes || null,
         isPlaying: data.isPlaying,
         position: data.position || 0,
+        positionTimestamp: toLocalTime(data.positionTimestamp),
         duration: data.duration || 0,
         volume: data.volume || 100,
         loop: data.loop || false
@@ -390,7 +414,7 @@ function App() {
         setQueueState(prev => ({
           ...prev,
           position: data.position,
-          positionTimestamp: data.timestamp || Date.now(),
+          positionTimestamp: toLocalTime(data.timestamp),
           isPlaying: typeof data.isPlaying === 'boolean' ? data.isPlaying : prev.isPlaying
         }));
       }
@@ -488,6 +512,40 @@ function App() {
       console.error(e);
     }
   };
+  const postJson = (path, body) => fetch(`${API_URL}/api/guilds/${selectedGuildId}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  });
+
+  const handleMoveTrack = async (from, to) => {
+    if (!selectedGuildId) return;
+    // Optimistic reorder, the socket update confirms it
+    setQueueState(prev => {
+      const tracks = [...prev.tracks];
+      const [moved] = tracks.splice(from, 1);
+      tracks.splice(to, 0, moved);
+      return { ...prev, tracks };
+    });
+    try { await postJson('/queue/move', { from, to }); } catch (e) { console.error(e); }
+  };
+
+  const handleReplay = async (index, next) => {
+    if (!selectedGuildId) return;
+    try { await postJson('/history/replay', { index, next }); } catch (e) { console.error(e); }
+  };
+
+  const handleVoteSkip = async () => {
+    if (!selectedGuildId) return;
+    try {
+      const res = await postJson('/skip-vote');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Vote impossible');
+      }
+    } catch (e) { console.error(e); }
+  };
+
   if (activePage === 'terms') {
     return <TermsOfService />;
   }
@@ -587,6 +645,13 @@ function App() {
                   <div className="queue-wrapper">
                     <QueueList 
                       tracks={queueState.tracks} 
+                      history={queueState.history}
+                      skipVotes={queueState.skipVotes}
+                      hasCurrentTrack={!!queueState.currentTrack}
+                      userId={user?.id}
+                      onMoveTrack={handleMoveTrack}
+                      onReplay={handleReplay}
+                      onVoteSkip={handleVoteSkip}
                       onRemoveTrack={handleRemoveTrack}
                       onClearQueue={handleClearQueue}
                       onShuffleQueue={handleShuffleQueue}

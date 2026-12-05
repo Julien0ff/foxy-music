@@ -23,21 +23,39 @@ function getYoutubeThumbnail(url) {
     return null;
 }
 
+// Snapshot of a guild queue as sent to the dashboard (REST + socket)
+function buildQueueState(queue) {
+    if (!queue) {
+        return { currentTrack: null, tracks: [], history: [], isPlaying: false, position: 0, duration: 0, volume: 100, loop: false, skipVotes: null };
+    }
+    return {
+        currentTrack: queue.currentTrack || null,
+        tracks: queue.tracks || [],
+        history: (queue.history || []).slice(-15).reverse(),
+        isPlaying: !!(queue.player && !queue.player.paused),
+        position: queue.player ? queue.player.position : 0,
+        positionTimestamp: Date.now(),
+        duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
+        volume: queue.volume || 100,
+        loop: queue.loop || false,
+        skipVotes: queue.skipVotes
+            ? { count: queue.skipVotes.voters.size, needed: queue.skipVotes.needed, voters: [...queue.skipVotes.voters] }
+            : null
+    };
+}
+
+function emitQueue(guildId) {
+    if (global.onQueueChanged) global.onQueueChanged(guildId);
+    if (!global.io) return;
+    const queue = global.queues ? global.queues.get(guildId) : null;
+    global.io.to(`queue_${guildId}`).emit('queue_update', buildQueueState(queue));
+}
+
 async function updatePanel(client, guildId) {
     const queue = global.queues ? global.queues.get(guildId) : null;
 
     // 1. Synchroniser en temps réel avec le Dashboard Web via Socket.io (toujours actif)
-    if (global.io) {
-        global.io.to(`queue_${guildId}`).emit('queue_update', {
-            currentTrack: queue?.currentTrack || null,
-            tracks: queue?.tracks || [],
-            isPlaying: queue?.player && !queue?.player.paused,
-            position: queue?.player ? queue.player.position : 0,
-            duration: queue?.currentTrack ? queue.currentTrack.duration || 0 : 0,
-            volume: queue?.volume || 100,
-            loop: queue?.loop || false
-        });
-    }
+    emitQueue(guildId);
 
     // 2. Mettre à jour la présence du bot Discord
     try {
@@ -65,5 +83,7 @@ async function updatePanel(client, guildId) {
 }
 
 module.exports = {
-    updatePanel
+    updatePanel,
+    buildQueueState,
+    emitQueue
 };

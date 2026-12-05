@@ -1,3 +1,4 @@
+const { userFromDiscord } = require('../utils/discordAuth');
 const { SlashCommandBuilder } = require('discord.js');
 const { getUserPlaylists, updateUserPlaylist, deleteUserPlaylist } = require('../utils/db');
 const { updatePanel } = require('../utils/panelUpdater');
@@ -96,7 +97,8 @@ module.exports = {
                 encoded: trackToPlay.encoded,
                 duration: trackToPlay.info.length,
                 artworkUrl: trackToPlay.info.artworkUrl || null,
-                nodeName: nodes[0].name
+                nodeName: nodes[0].name,
+                requestedBy: userFromDiscord(interaction.user)
             };
 
             const tracks = playlists[name];

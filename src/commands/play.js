@@ -2,6 +2,8 @@ const { SlashCommandBuilder } = require('discord.js');
 const { updatePanel } = require('../utils/panelUpdater');
 const PlaylistParser = require('../utils/playlistParser');
 const { isExternalMusicUrl, resolveExternalLink, trackToSearch } = require('../utils/externalLinks');
+const { userFromDiscord } = require('../utils/discordAuth');
+const { recordPlaybackFailure } = require('../utils/alerts');
 
 // Store queues per guild
 if (!global.queues) global.queues = new Map();
@@ -137,6 +139,7 @@ function setupPlayerListeners(player, queue, guildId, client) {
         }
 
         if (endReason === 'loadfailed') {
+            recordPlaybackFailure(queue.currentTrack, 'loadFailed');
             handleLoadFailed(guildId, client, queue.currentTrack);
         } else {
             playNext(guildId, client);
@@ -145,6 +148,7 @@ function setupPlayerListeners(player, queue, guildId, client) {
 
     player.on('exception', (exception) => {
         console.error('[Player Exception]', exception.exception?.message || exception.exception || exception);
+        recordPlaybackFailure(queue.currentTrack, exception.exception?.message || exception.exception?.cause);
         if (queue.currentTrack && !queue.currentTrack.isFallback) {
             console.log(`[Player Exception Fallback] Déclenchement automatique du fallback SoundCloud suite à une exception audio...`);
             handleLoadFailed(guildId, client, queue.currentTrack);
@@ -169,7 +173,8 @@ function setupPlayerListeners(player, queue, guildId, client) {
             global.io.to(`queue_${guildId}`).emit('player_position', {
                 position: rawPos,
                 isPlaying: !player.paused,
-                timestamp: Date.now()
+                // Time at which Lavalink measured the position (same host clock as the bot)
+                timestamp: packet?.state?.time || Date.now()
             });
         }
 
@@ -318,6 +323,7 @@ async function ensureVoiceConnection(client, guildId, targetChannelId = null) {
 async function playNext(guildId, client) {
     const queue = getQueue(guildId);
     queue.prefetchedNext = false; // Reset background prefetch flag
+    queue.skipVotes = null;
 
     if (!queue.player) {
         const existingPlayer = client?.shoukaku?.players?.get(guildId);
@@ -692,7 +698,7 @@ module.exports = {
                         return interaction.followUp('❌ No tracks found in the playlist!');
                     }
                     const isAlreadyPlaying = !!queue.currentTrack;
-                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true })));
+                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true, requestedBy: userFromDiscord(interaction.user) })));
                     if (!isAlreadyPlaying) {
                         const nowPlaying = await playNext(interaction.guild.id, interaction.client);
                         return interaction.followUp(nowPlaying
@@ -763,7 +769,8 @@ module.exports = {
                         duration: t.info.length,
                         artworkUrl: t.info.artworkUrl || null,
                         isImported: isYT, // Forces resolving via SoundCloud in playNext/prefetch
-                        nodeName: resolvedNode.name
+                        nodeName: resolvedNode.name,
+                        requestedBy: userFromDiscord(interaction.user)
                     };
                 });
 
@@ -805,7 +812,8 @@ module.exports = {
                 encoded: trackToPlay.encoded,
                 duration: trackToPlay.info.length,
                 artworkUrl: externalTrack?.artworkUrl || trackToPlay.info.artworkUrl || null,
-                nodeName: resolvedNode.name
+                nodeName: resolvedNode.name,
+                requestedBy: userFromDiscord(interaction.user)
             };
 
             const isAlreadyPlaying = !!queue.currentTrack;

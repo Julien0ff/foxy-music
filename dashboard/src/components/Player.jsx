@@ -139,6 +139,65 @@ function parseLyricLineText(rawText) {
   return { isOnlyBacking: false, main, backing };
 }
 
+// Real word timings (enhanced LRC): syllables are grouped back into words (a word ends on a space).
+// Text in parentheses is backing vocals, rendered separately, so it is dropped from the main words.
+function buildTimedWords(syllables, lineEndTime) {
+  const words = [];
+  let current = null;
+  let depth = 0;
+  syllables.forEach((syl, i) => {
+    const end = syl.end ?? syllables[i + 1]?.start ?? Math.min(lineEndTime, syl.start + 1200);
+    let text = '';
+    for (const ch of syl.text) {
+      if (ch === '(') { depth++; continue; }
+      if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+      if (depth === 0) text += ch;
+    }
+    const core = text.trim();
+    if (core) {
+      if (!current) current = { text: '', start: syl.start, end, parts: [] };
+      current.text += core;
+      current.end = end;
+      current.parts.push({ len: core.length, start: syl.start, end });
+    }
+    if (current && /\s$/.test(syl.text)) {
+      words.push(current);
+      current = null;
+    }
+  });
+  if (current) words.push(current);
+  return words;
+}
+
+// No word timings available: spread the line's vocal time over its words, weighted by length
+function estimateWordTimings(mainText, start, vocalEnd) {
+  const tokens = mainText ? mainText.split(/\s+/).filter(Boolean) : [];
+  const weights = tokens.map(w => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length));
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  const span = Math.max(1600, Math.min(6500, vocalEnd - start));
+  let acc = 0;
+  return tokens.map((text, i) => {
+    const s0 = start + (acc / total) * span;
+    acc += weights[i];
+    const e0 = start + (acc / total) * span;
+    return { text, start: s0, end: e0, parts: [{ len: text.length, start: s0, end: e0 }] };
+  });
+}
+
+// Fraction of a word already sung at time t, syllable by syllable
+function wordProgressAt(word, t) {
+  if (t <= word.start) return 0;
+  if (t >= word.end) return 1;
+  const total = word.parts.reduce((a, p) => a + p.len, 0) || 1;
+  let done = 0;
+  for (const p of word.parts) {
+    if (t >= p.end) { done += p.len; continue; }
+    if (t > p.start) done += p.len * ((t - p.start) / Math.max(1, p.end - p.start));
+    break;
+  }
+  return clamp01(done / total);
+}
+
 // Pre-process lyrics lines into a stable list with instrumental entries (zero DOM layout shifts)
 function prepareLyricsLines(syncedLines) {
   if (!syncedLines || syncedLines.length === 0) return [];
@@ -169,19 +228,23 @@ function prepareLyricsLines(syncedLines) {
     const lineEndTime = next ? next.time : (cur.time + 5500);
 
     const parsed = parseLyricLineText(cur.text);
-    const mainText = parsed.main || '';
-    const words = mainText ? mainText.split(/\s+/).filter(Boolean) : [];
-    const charWeights = words.map(w => Math.max(2, w.replace(/[^a-zA-Z0-9\u00C0-\u017F]/g, '').length));
-    const totalWeight = charWeights.reduce((a, b) => a + b, 0) || 1;
+    const real = cur.syllables?.length ? buildTimedWords(cur.syllables, lineEndTime) : null;
+    let words;
+    let effectiveVocalEnd = vocalEndTime;
+    if (real && real.length > 0) {
+      words = real;
+      effectiveVocalEnd = real[real.length - 1].end;
+    } else {
+      words = estimateWordTimings(parsed.main || '', cur.time, vocalEndTime);
+    }
 
     processed.push({
       ...cur,
       endTime: lineEndTime,
-      vocalEndTime,
+      vocalEndTime: effectiveVocalEnd,
       parsed,
       words,
-      charWeights,
-      totalWeight,
+      wordSynced: !!real,
       isInstrumental: false
     });
 
@@ -217,28 +280,11 @@ function LyricWords({ line, currentTimeMs, lineStatus }) {
   const isActive = lineStatus === 'active';
   const isPast = lineStatus === 'prev' || lineStatus === 'past';
 
-  const totalWeight = line.totalWeight || 1;
-  const charWeights = line.charWeights;
-  const vocalDuration = Math.max(1600, Math.min(6500, line.vocalEndTime ? (line.vocalEndTime - line.time) : (line.endTime - line.time)));
-
-  let lineProgress = 0;
-  if (isActive) {
-    lineProgress = clamp01(Math.max(0, currentTimeMs - line.time) / vocalDuration);
-  } else if (isPast) {
-    lineProgress = 1;
-  }
-
-  let cumWeight = 0;
   return (
     <span className="lyrics-words-wrapper">
-      {words.map((word, k) => {
-        const startFraction = cumWeight / totalWeight;
-        cumWeight += charWeights[k];
-        const endFraction = cumWeight / totalWeight;
-
-        const wordProgress = isActive
-          ? clamp01((lineProgress - startFraction) / (endFraction - startFraction))
-          : (isPast ? 1 : 0);
+      {words.map((w, k) => {
+        const word = w.text;
+        const wordProgress = isActive ? wordProgressAt(w, currentTimeMs) : (isPast ? 1 : 0);
         const status = wordProgress >= 1 ? 'word-sung' : wordProgress > 0 ? 'word-singing' : 'word-waiting';
 
         // Feathered fill edge: map 0..1 to -12%..112% so the soft edge fully enters and exits the word
@@ -246,7 +292,7 @@ function LyricWords({ line, currentTimeMs, lineStatus }) {
         // Float: the word rises while it is being sung and stays slightly lifted afterwards
         const lift = isActive ? -2.5 * smooth(wordProgress * 1.4) : 0;
 
-        const wordDurationMs = (endFraction - startFraction) * vocalDuration;
+        const wordDurationMs = w.end - w.start;
         const letters = Array.from(word);
         const emphasize = isActive && wordDurationMs >= EMPHASIS_MIN_MS && letters.length <= EMPHASIS_MAX_LETTERS;
 
@@ -606,6 +652,16 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
     });
   };
 
+  // Delay between Lavalink's position and what is heard in Discord (voice buffers).
+  // Calibrated once by the user ("pin" button) and applied to every track.
+  const [audioLatency, setAudioLatency] = useState(() => Number(localStorage.getItem('foxy_audio_latency')) || 0);
+  const pinOffsetAsDefault = () => {
+    const next = audioLatency - syncOffset;
+    setAudioLatency(next);
+    localStorage.setItem('foxy_audio_latency', String(next));
+    updateSyncOffset(0);
+  };
+
   // Lyrics state
   const [showLyrics, setShowLyrics] = useState(false);
   const [isClosingLyrics, setIsClosingLyrics] = useState(false);
@@ -689,7 +745,10 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
     const isCurrentlyPlaying = isPlaying;
     clockRef.current.isPlaying = isCurrentlyPlaying;
     const now = performance.now();
-    const targetPos = typeof serverPosition === 'number' ? serverPosition : 0;
+    // Position reported by Lavalink, advanced by the time elapsed since it was measured
+    const reported = typeof serverPosition === 'number' ? serverPosition : 0;
+    const age = isCurrentlyPlaying && positionTimestamp ? Math.max(0, Math.min(10000, Date.now() - positionTimestamp)) : 0;
+    const targetPos = reported + age;
     const elapsed = isCurrentlyPlaying ? (now - clockRef.current.baseTimestamp) : 0;
     const estimated = clockRef.current.basePos + elapsed;
     const delta = Math.abs(estimated - targetPos);
@@ -701,9 +760,9 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
       setLocalProgress(targetPos);
     } else {
       // Gentle micro-correction to keep clock locked without sudden 150ms jump
-      clockRef.current.basePos += (targetPos - estimated) * 0.15;
+      clockRef.current.basePos += (targetPos - estimated) * 0.35;
     }
-  }, [serverPosition, isPlaying]);
+  }, [serverPosition, positionTimestamp, isPlaying]);
 
   // Ultra-fluid 60fps clock using requestAnimationFrame (zero drift)
   useEffect(() => {
@@ -1055,6 +1114,16 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
                       ↺
                     </button>
                   )}
+                  {syncOffset !== 0 && (
+                    <button
+                      type="button"
+                      className="offset-btn offset-reset"
+                      onClick={pinOffsetAsDefault}
+                      title="Appliquer ce décalage à tous les titres (latence audio Discord)"
+                    >
+                      📌
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1096,7 +1165,7 @@ export default function Player({ guildId, currentTrack, isPlaying, serverPositio
           </div>
           <LyricsView
             lyrics={lyrics}
-            currentTimeMs={localProgress + syncOffset}
+            currentTimeMs={localProgress + syncOffset - audioLatency}
             onSeek={handleSeek}
             isLoading={lyricsLoading}
           />

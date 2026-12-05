@@ -1,3 +1,4 @@
+const { userFromDiscord } = require('../utils/discordAuth');
 const { SlashCommandBuilder } = require('discord.js');
 const { updatePanel } = require('../utils/panelUpdater');
 const { getQueue, playNext, ensureVoiceConnection } = require('./play');
@@ -132,7 +133,8 @@ module.exports = {
                 duration: trackToPlay.info?.length || 0,
                 artworkUrl: trackToPlay.info?.artworkUrl || null,
                 nodeName: resolvedNode.name,
-                isFile: true
+                isFile: true,
+                requestedBy: userFromDiscord(interaction.user)
             };
 
             const isAlreadyPlaying = !!queue.currentTrack;

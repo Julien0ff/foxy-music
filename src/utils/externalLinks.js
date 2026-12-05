@@ -56,6 +56,31 @@ async function spotifyTrack(url) {
     return viaApi ? { query: viaApi } : null;
 }
 
+// Albums and playlists: the embed page ships the full track list as JSON (no credentials)
+async function spotifyEmbedList(type, url) {
+    const id = (url.match(new RegExp(`/${type}/([a-zA-Z0-9]+)`)) || [])[1];
+    if (!id) return null;
+    const res = await fetch(`https://open.spotify.com/embed/${type}/${id}`, { headers: { 'User-Agent': UA } });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const json = (html.match(/<script id="__NEXT_DATA__" type="application\/json">(.+?)<\/script>/s) || [])[1];
+    if (!json) return null;
+    const entity = JSON.parse(json)?.props?.pageProps?.state?.data?.entity;
+    if (!entity?.trackList?.length) return null;
+    const images = entity.visualIdentity?.image || [];
+    const cover = images.reduce((best, img) => (!best || (img.maxWidth || 0) > (best.maxWidth || 0) ? img : best), null)?.url || null;
+    return {
+        name: entity.name || entity.title || 'Spotify',
+        tracks: entity.trackList.map(t => ({
+            title: t.title,
+            artist: t.subtitle || '',
+            duration: t.duration || 0,
+            artworkUrl: type === 'album' ? cover : null,
+            isImported: true
+        }))
+    };
+}
+
 // ---------- Apple Music ----------
 
 async function appleLookup(id, entity) {
@@ -135,8 +160,17 @@ async function resolveExternalLink(url) {
                 const track = await spotifyTrack(url);
                 return track ? { track } : null;
             }
-            if (/\/playlist\//.test(url)) return { list: await PlaylistParser.parseSpotify(url) };
-            return null; // albums / artists: let a node with LavaSrc try
+            if (/\/album\//.test(url)) {
+                const list = await spotifyEmbedList('album', url);
+                return list ? { list } : null;
+            }
+            if (/\/playlist\//.test(url)) {
+                const parsed = await PlaylistParser.parseSpotify(url).catch(() => null);
+                if (parsed?.tracks?.length) return { list: parsed };
+                const list = await spotifyEmbedList('playlist', url);
+                return list ? { list } : null;
+            }
+            return null; // artists: let a node with LavaSrc try
         }
         if (isAppleMusic(url)) {
             if (/[?&]i=\d+/.test(url) || /\/song\//.test(url)) {

@@ -52,6 +52,11 @@ plugins:
       - MUSIC
       - WEB
       - ANDROID
+    # Signature deciphering server (self-hosted yt-cipher, see docker-compose.lavalink.yml).
+    # Falls back to the public instance when YT_CIPHER_URL is not set.
+    remoteCipher:
+      url: "${YT_CIPHER_URL:https://cipher.kikkia.dev/}"
+      userAgent: "foxy-music"
   lavasrc:
     providers:
       - "ytsearch:\"%ISRC%\""

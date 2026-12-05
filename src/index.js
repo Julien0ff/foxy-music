@@ -36,6 +36,8 @@ const Nodes = [
 const fs = require('fs');
 const path = require('path');
 const { startServer } = require('./server');
+const queuePersistence = require('./utils/queuePersistence');
+const alerts = require('./utils/alerts');
 const { getGuildConfig } = require('./utils/db');
 const { updatePanel } = require('./utils/panelUpdater');
 
@@ -126,6 +128,20 @@ client.once(Events.ClientReady, () => {
 
     // Démarrer l'API Web et WebSockets
     startServer(client);
+
+    alerts.init(client);
+    queuePersistence.init(client);
+    // Resume the queues saved before the last restart once a Lavalink node is up
+    const tryRestore = () => {
+        const ready = [...(shoukaku.nodes?.values() || [])].some(n => n.state === 1);
+        if (!ready) return false;
+        queuePersistence.restore(client).catch(e => console.error('[Persistence] Restore failed:', e));
+        return true;
+    };
+    if (!tryRestore()) {
+        const onNodeReady = () => setTimeout(tryRestore, 1500);
+        shoukaku.once('ready', onNodeReady);
+    }
 });
 
 // Discord panel listener disabled - Web Dashboard is now the primary control interface
@@ -314,6 +330,7 @@ client.on('voiceStateUpdate', (oldState, newState) => {
 // Graceful shutdown
 const shutdown = async () => {
     console.log('🦊 Stopping bot gracefully...');
+    queuePersistence.saveNow(true); // before leaving voice, so the restart can resume playback
     try {
         if (client.shoukaku) {
             // Disconnect all players

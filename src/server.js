@@ -3,7 +3,7 @@ const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
 const { getGuildConfig, updateGuildConfig } = require('./utils/db');
-const { updatePanel } = require('./utils/panelUpdater');
+const { updatePanel, buildQueueState, emitQueue } = require('./utils/panelUpdater');
 const { fetchLyrics, cleanTitle } = require('./utils/lyrics');
 const PlaylistParser = require('./utils/playlistParser');
 const {
@@ -14,6 +14,7 @@ const {
     playNext
 } = require('./commands/play');
 const { isExternalMusicUrl, resolveExternalLink, trackToSearch } = require('./utils/externalLinks');
+const { identify } = require('./utils/discordAuth');
 
 function startServer(client) {
     const app = express();
@@ -261,20 +262,8 @@ function startServer(client) {
     });
 
     app.get('/api/guilds/:id/queue', (req, res) => {
-        const guildId = req.params.id;
-        const queue = global.queues ? global.queues.get(guildId) : null;
-        if (!queue) {
-            return res.json({ currentTrack: null, tracks: [], isPlaying: false });
-        }
-        res.json({
-            currentTrack: queue.currentTrack,
-            tracks: queue.tracks,
-            isPlaying: queue.player && !queue.player.paused,
-            position: queue.player ? queue.player.position : 0,
-            duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-            volume: queue.volume || 100,
-            loop: queue.loop || false
-        });
+        const queue = global.queues ? global.queues.get(req.params.id) : null;
+        res.json(buildQueueState(queue));
     });
 
     // Get server configuration
@@ -418,17 +407,7 @@ function startServer(client) {
         const queue = global.queues ? global.queues.get(req.params.id) : null;
         if (queue) {
             queue.loop = !queue.loop;
-            if (global.io) {
-                global.io.to(`queue_${req.params.id}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: queue.player && !queue.player.paused,
-                    position: queue.player ? queue.player.position : 0,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume || 100,
-                    loop: queue.loop
-                });
-            }
+            emitQueue(req.params.id);
             return res.json({ success: true, loop: queue.loop });
         }
         res.status(400).json({ error: 'No active player' });
@@ -444,16 +423,8 @@ function startServer(client) {
                 console.error('[Pause Error]', err);
             }
             queue.player.paused = true;
+            emitQueue(req.params.id);
             if (global.io) {
-                global.io.to(`queue_${req.params.id}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: false,
-                    position: queue.player.position,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume || 100,
-                    loop: queue.loop || false
-                });
                 global.io.to(`queue_${req.params.id}`).emit('player_position', {
                     position: queue.player.position,
                     isPlaying: false,
@@ -474,16 +445,8 @@ function startServer(client) {
                 console.error('[Resume Error]', err);
             }
             queue.player.paused = false;
+            emitQueue(req.params.id);
             if (global.io) {
-                global.io.to(`queue_${req.params.id}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: true,
-                    position: queue.player.position,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume || 100,
-                    loop: queue.loop || false
-                });
                 global.io.to(`queue_${req.params.id}`).emit('player_position', {
                     position: queue.player.position,
                     isPlaying: true,
@@ -505,10 +468,82 @@ function startServer(client) {
         res.status(400).json({ error: 'No active player' });
     });
 
+    // Reorder the queue (drag & drop in the dashboard)
+    app.post('/api/guilds/:id/queue/move', (req, res) => {
+        const guildId = req.params.id;
+        const queue = global.queues ? global.queues.get(guildId) : null;
+        const from = Number(req.body?.from);
+        const to = Number(req.body?.to);
+        if (!queue || !Number.isInteger(from) || !Number.isInteger(to)
+            || from < 0 || to < 0 || from >= queue.tracks.length || to >= queue.tracks.length) {
+            return res.status(400).json({ error: 'Position invalide' });
+        }
+        const [moved] = queue.tracks.splice(from, 1);
+        queue.tracks.splice(to, 0, moved);
+        emitQueue(guildId);
+        res.json({ success: true });
+    });
+
+    // Vote to skip: the track is skipped once more than half of the listeners voted
+    app.post('/api/guilds/:id/skip-vote', async (req, res) => {
+        const guildId = req.params.id;
+        const queue = global.queues ? global.queues.get(guildId) : null;
+        if (!queue || !queue.player || !queue.currentTrack) return res.status(400).json({ error: 'Aucune lecture en cours' });
+
+        const user = await identify(req);
+        if (!user) return res.status(401).json({ error: 'Connexion Discord requise pour voter' });
+
+        const guild = client.guilds.cache.get(guildId);
+        const botChannelId = client.shoukaku.connections.get(guildId)?.channelId || guild?.members?.me?.voice?.channelId;
+        const channel = botChannelId ? guild?.channels.cache.get(botChannelId) : null;
+        const listeners = channel ? [...channel.members.values()].filter(m => !m.user.bot) : [];
+        if (!listeners.some(m => m.id === user.id)) {
+            return res.status(403).json({ error: 'Rejoins le salon vocal du bot pour voter' });
+        }
+
+        if (!queue.skipVotes || queue.skipVotes.trackUrl !== queue.currentTrack.url) {
+            queue.skipVotes = { trackUrl: queue.currentTrack.url, voters: new Set() };
+        }
+        const votes = queue.skipVotes;
+        if (votes.voters.has(user.id)) votes.voters.delete(user.id);
+        else votes.voters.add(user.id);
+        votes.needed = Math.floor(listeners.length / 2) + 1;
+
+        if (votes.voters.size >= votes.needed) {
+            queue.skipVotes = null;
+            queue.isSkipping = true;
+            queue.player.stopTrack();
+            return res.json({ success: true, skipped: true });
+        }
+        emitQueue(guildId);
+        res.json({ success: true, skipped: false, count: votes.voters.size, needed: votes.needed });
+    });
+
+    // Replay a track from the history (appended to the queue, or played next with { next: true })
+    app.post('/api/guilds/:id/history/replay', async (req, res) => {
+        const guildId = req.params.id;
+        const queue = global.queues ? global.queues.get(guildId) : null;
+        const index = Number(req.body?.index);
+        const history = queue ? (queue.history || []).slice(-15).reverse() : [];
+        const item = history[index];
+        if (!item) return res.status(400).json({ error: 'Titre introuvable dans l\'historique' });
+
+        const requestedBy = await identify(req);
+        const { encoded, nodeName, ...rest } = item;
+        const copy = { ...rest, encoded, nodeName, requestedBy: requestedBy || item.requestedBy || null };
+        if (req.body?.next) queue.tracks.unshift(copy);
+        else queue.tracks.push(copy);
+
+        if (!queue.currentTrack && queue.player) await playNext(guildId, client);
+        else emitQueue(guildId);
+        res.json({ success: true });
+    });
+
     app.post('/api/guilds/:id/play', async (req, res) => {
         const guildId = req.params.id;
         const { query } = req.body;
         if (!query) return res.status(400).json({ error: 'Missing query' });
+        const requestedBy = await identify(req);
 
         const nodes = Array.from(client.shoukaku?.nodes?.values() || []).filter(n => n.state === 1);
         if (nodes.length === 0) return res.status(503).json({ error: 'Aucun serveur Lavalink disponible pour le moment' });
@@ -542,19 +577,9 @@ function startServer(client) {
                 if (external?.list) {
                     const { name, tracks } = external.list;
                     if (!tracks?.length) return res.status(404).json({ error: 'No tracks in playlist' });
-                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true })));
+                    queue.tracks.push(...tracks.map(t => ({ ...t, isImported: true, requestedBy })));
                     if (!queue.currentTrack) await playNext(guildId, client);
-                    else if (global.io) {
-                        global.io.to(`queue_${guildId}`).emit('queue_update', {
-                            currentTrack: queue.currentTrack,
-                            tracks: queue.tracks,
-                            isPlaying: queue.player && !queue.player.paused,
-                            position: queue.player ? queue.player.position : 0,
-                            duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                            volume: queue.volume || 100,
-                            loop: queue.loop || false
-                        });
-                    }
+                    else emitQueue(guildId);
                     return res.json({ success: true, playlist: { name, count: tracks.length } });
                 }
                 if (external?.track) {
@@ -612,7 +637,8 @@ function startServer(client) {
                 encoded: track.encoded,
                 duration: track.info.length,
                 artworkUrl: externalTrack?.artworkUrl || track.info.artworkUrl || null,
-                nodeName: resolvedNode?.name
+                nodeName: resolvedNode?.name,
+                requestedBy
             };
 
             queue.tracks.push(trackObj);
@@ -631,17 +657,7 @@ function startServer(client) {
                 }
             }
 
-            if (global.io) {
-                global.io.to(`queue_${guildId}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: queue.player && !queue.player.paused,
-                    position: queue.player ? queue.player.position : 0,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume || 100,
-                    loop: queue.loop || false
-                });
-            }
+            emitQueue(guildId);
 
             return res.json({ success: true, track: trackObj });
         } catch (e) {
@@ -797,17 +813,7 @@ function startServer(client) {
                 }
             }
 
-            if (global.io) {
-                global.io.to(`queue_${guildId}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: queue.player && !queue.player.paused,
-                    position: queue.player ? queue.player.position : 0,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume || 100,
-                    loop: queue.loop || false
-                });
-            }
+            emitQueue(guildId);
 
             return res.json({ success: true, track: trackObj });
         } catch (err) {
@@ -823,17 +829,7 @@ function startServer(client) {
             queue.volume = Math.max(10, Math.min(200, volume));
             queue.player.setGlobalVolume(queue.volume);
 
-            if (global.io) {
-                global.io.to(`queue_${req.params.id}`).emit('queue_update', {
-                    currentTrack: queue.currentTrack,
-                    tracks: queue.tracks,
-                    isPlaying: !queue.player.paused,
-                    position: queue.player.position,
-                    duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                    volume: queue.volume,
-                    loop: queue.loop || false
-                });
-            }
+            emitQueue(req.params.id);
             return res.json({ success: true, volume: queue.volume });
         }
         res.status(400).json({ error: 'No active player or invalid volume' });
@@ -848,17 +844,7 @@ function startServer(client) {
         }
         const removed = queue.tracks.splice(index, 1)[0];
 
-        if (global.io) {
-            global.io.to(`queue_${guildId}`).emit('queue_update', {
-                currentTrack: queue.currentTrack,
-                tracks: queue.tracks,
-                isPlaying: queue.player && !queue.player.paused,
-                position: queue.player ? queue.player.position : 0,
-                duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                volume: queue.volume || 100,
-                loop: queue.loop || false
-            });
-        }
+        emitQueue(guildId);
         updatePanel(client, guildId);
         return res.json({ success: true, removed });
     });
@@ -870,17 +856,7 @@ function startServer(client) {
 
         queue.tracks = [];
 
-        if (global.io) {
-            global.io.to(`queue_${guildId}`).emit('queue_update', {
-                currentTrack: queue.currentTrack,
-                tracks: queue.tracks,
-                isPlaying: queue.player && !queue.player.paused,
-                position: queue.player ? queue.player.position : 0,
-                duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                volume: queue.volume || 100,
-                loop: queue.loop || false
-            });
-        }
+        emitQueue(guildId);
         updatePanel(client, guildId);
         return res.json({ success: true });
     });
@@ -898,17 +874,7 @@ function startServer(client) {
             [queue.tracks[i], queue.tracks[j]] = [queue.tracks[j], queue.tracks[i]];
         }
 
-        if (global.io) {
-            global.io.to(`queue_${guildId}`).emit('queue_update', {
-                currentTrack: queue.currentTrack,
-                tracks: queue.tracks,
-                isPlaying: queue.player && !queue.player.paused,
-                position: queue.player ? queue.player.position : 0,
-                duration: queue.currentTrack ? queue.currentTrack.duration || 0 : 0,
-                volume: queue.volume || 100,
-                loop: queue.loop || false
-            });
-        }
+        emitQueue(guildId);
         updatePanel(client, guildId);
         return res.json({ success: true });
     });
@@ -1405,6 +1371,11 @@ function startServer(client) {
         socket.on('subscribe_queue', (guildId) => {
             socket.join(`queue_${guildId}`);
             console.log(`[Web] Client ${socket.id} abonné à queue_${guildId}`);
+        });
+
+        // Clock sync: lets the dashboard convert server timestamps into its own clock
+        socket.on('clock_sync', (clientTime, ack) => {
+            if (typeof ack === 'function') ack(Date.now());
         });
 
         socket.on('disconnect', () => {
