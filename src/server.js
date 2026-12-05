@@ -79,6 +79,39 @@ function startServer(client) {
     app.use(cors({ origin: corsOrigin }));
     app.use(express.json({ limit: '10mb' }));
 
+    // Every /api/guilds/:id route controls or reads a server: the caller must be logged in with Discord
+    // and be a member of that server. Changing the server settings also needs "Manage Server".
+    const membershipCache = new Map();
+    async function memberOf(guildId, userId) {
+        const key = `${guildId}:${userId}`;
+        const hit = membershipCache.get(key);
+        if (hit && hit.expires > Date.now()) return hit.member;
+        const guild = client.guilds.cache.get(guildId);
+        const member = guild ? await guild.members.fetch(userId).catch(() => null) : null;
+        membershipCache.set(key, { member, expires: Date.now() + 5 * 60 * 1000 });
+        if (membershipCache.size > 2000) membershipCache.delete(membershipCache.keys().next().value);
+        return member;
+    }
+
+    app.use('/api/guilds', async (req, res, next) => {
+        if (req.method === 'OPTIONS') return next();
+        const guildId = req.path.split('/')[1];
+        if (!/^\d{5,25}$/.test(guildId || '')) return res.status(400).json({ error: 'Serveur invalide' });
+
+        const user = await identify(req);
+        if (!user) return res.status(401).json({ error: 'Connexion Discord requise' });
+
+        const member = await memberOf(guildId, user.id);
+        if (!member) return res.status(403).json({ error: 'Tu dois être membre de ce serveur' });
+
+        const isConfigWrite = req.method === 'POST' && /^\/\d+\/config\/?$/.test(req.path);
+        if (isConfigWrite && !member.permissions.has('ManageGuild')) {
+            return res.status(403).json({ error: 'Permission « Gérer le serveur » requise' });
+        }
+        req.discordUser = user;
+        next();
+    });
+
     // Configuration for file uploads (play-file) with graceful zero-dependency fallback
     const uploadsDir = path.join(__dirname, '../uploads');
     if (!fs.existsSync(uploadsDir)) {

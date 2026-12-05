@@ -136,7 +136,7 @@ function parseLrc(lrcText) {
  * - plain: string de paroles brutes (non synchronisées)
  * - synced: tableau [{ time: ms, text: string }] (vide si non dispo)
  */
-async function fetchLyrics(trackTitle, artistName = '', durationMs = 0) {
+async function fetchLrclib(trackTitle, artistName = '', durationMs = 0) {
     let finalArtist = artistName;
     let finalTrack = trackTitle;
 
@@ -232,4 +232,136 @@ async function fetchLyrics(trackTitle, artistName = '', durationMs = 0) {
     }
 }
 
-module.exports = { fetchLyrics, parseLrc, cleanTitle, extractArtistAndTitle };
+// ---------- NetEase Cloud Music (word-timed "YRC" lyrics, unofficial public API) ----------
+
+const NETEASE_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
+    Referer: 'https://music.163.com'
+};
+
+function normalize(str) {
+    return (str || '')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\(.*?\)|\[.*?\]/g, '')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+}
+
+function looselyEqual(a, b) {
+    const x = normalize(a);
+    const y = normalize(b);
+    return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
+}
+
+// Credit lines NetEase adds to its lyrics (lyricist, composer, producer...)
+const CREDIT_LINE = /^(作词|作曲|编曲|制作人|制作|混音|母带|录音|和声|吉他|贝斯|鼓|键盘|弦乐|监制|出品|发行|OP|SP|Lyricist|Composer|Producer|Written by|Lyrics by|Music by|Arranged by|Mixed by|Mastered by)\s*[:：]/i;
+
+/**
+ * YRC: "[lineStart,lineDur](wordStart,wordDur,0)word(wordStart,wordDur,0)word ..."
+ * Returns lines in the same shape as parseLrc with word timings: { time, text, syllables[] }.
+ */
+function parseYrc(yrc) {
+    const lines = [];
+    for (const raw of (yrc || '').split(/\r?\n/)) {
+        const head = raw.match(/^\[(\d+),(\d+)\]/);
+        if (!head) continue; // JSON metadata lines start with "{"
+        const syllables = [];
+        const wordRegex = /\((\d+),(\d+),\d+\)([^(]*)/g;
+        let m;
+        while ((m = wordRegex.exec(raw.slice(head[0].length))) !== null) {
+            if (!m[3]) continue;
+            const start = parseInt(m[1], 10);
+            syllables.push({ text: m[3], start, end: start + parseInt(m[2], 10) });
+        }
+        const text = syllables.map(x => x.text).join('').replace(/\s+/g, ' ').trim();
+        if (!text || CREDIT_LINE.test(text)) continue;
+        lines.push({ time: parseInt(head[1], 10), text, syllables });
+    }
+    return lines.sort((a, b) => a.time - b.time);
+}
+
+async function fetchNeteaseWordSynced(track, artist, durationMs) {
+    if (!track) return null;
+    const timeout = (ms) => AbortSignal.timeout(ms);
+    const q = encodeURIComponent(`${track} ${artist || ''}`.trim());
+    const search = await (await fetch(`https://music.163.com/api/search/get?s=${q}&type=1&limit=10`, { headers: NETEASE_HEADERS, signal: timeout(3000) })).json();
+    const songs = search?.result?.songs || [];
+
+    // Strict match: same title and one matching artist, no remix/live/instrumental version unless asked,
+    // closest duration first (within 8s). The first candidates that actually have YRC lyrics win.
+    const variant = /instrumental|remix|karaoke|acoustic|live|cover|sped up|slowed|nightcore/i;
+    const wantsVariant = variant.test(track);
+    const gap = (sg) => (durationMs && sg.duration ? Math.abs(sg.duration - durationMs) : 0);
+    const candidates = songs
+        .filter(sg => looselyEqual(sg.name, track)
+            && (wantsVariant || !variant.test(sg.name))
+            && (!artist || (sg.artists || []).some(a => looselyEqual(a.name, artist)))
+            && gap(sg) <= 8000)
+        .sort((a, b) => gap(a) - gap(b))
+        .slice(0, 3);
+
+    for (const song of candidates) {
+        const data = await (await fetch(`https://music.163.com/api/song/lyric/v1?id=${song.id}&lv=1&yv=1&tv=-1`, { headers: NETEASE_HEADERS, signal: timeout(3000) })).json();
+        const lines = parseYrc(data?.yrc?.lyric);
+        if (lines.length >= 4) {
+            return { title: song.name, artist: (song.artists || []).map(a => a.name).join(', '), synced: lines };
+        }
+    }
+    return null;
+}
+
+// ---------- Combined lookup ----------
+
+const cache = new Map();
+const CACHE_TTL = 6 * 60 * 60 * 1000;
+
+/**
+ * LRCLIB first (line-synced, sometimes word-synced), NetEase in parallel for real word timings.
+ * Returns { title, artist, album, duration, plain, synced, wordSynced, source }.
+ */
+async function fetchLyrics(trackTitle, artistName = '', durationMs = 0) {
+    const key = `${trackTitle}|${artistName}|${Math.round((durationMs || 0) / 2000)}`;
+    const hit = cache.get(key);
+    if (hit && hit.expires > Date.now()) return hit.value;
+
+    let track = cleanTitle(trackTitle);
+    let artist = artistName ? cleanTitle(artistName) : '';
+    if (!artist) {
+        const extracted = extractArtistAndTitle(trackTitle);
+        if (extracted.artist) {
+            artist = extracted.artist;
+            track = extracted.track;
+        }
+    }
+    // YouTube channels often end with " - Topic" or "VEVO"
+    artist = artist.replace(/\s*-?\s*topic$/i, '').replace(/vevo$/i, '').trim();
+
+    const [lrclib, netease] = await Promise.all([
+        fetchLrclib(trackTitle, artistName, durationMs).catch(() => null),
+        fetchNeteaseWordSynced(track, artist, durationMs).catch((e) => {
+            console.warn('[Lyrics] NetEase lookup failed:', e.message);
+            return null;
+        })
+    ]);
+
+    let value = lrclib;
+    if (netease && !lrclib?.wordSynced) {
+        value = {
+            title: lrclib?.title || netease.title,
+            artist: lrclib?.artist || netease.artist,
+            album: lrclib?.album || '',
+            duration: lrclib?.duration || Math.round((durationMs || 0) / 1000),
+            plain: lrclib?.plain || netease.synced.map(l => l.text).join('\n'),
+            synced: netease.synced,
+            wordSynced: true,
+            source: 'netease'
+        };
+    }
+
+    cache.set(key, { value, expires: Date.now() + (value ? CACHE_TTL : 10 * 60 * 1000) });
+    if (cache.size > 300) cache.delete(cache.keys().next().value);
+    return value;
+}
+
+module.exports = { fetchLyrics, parseLrc, parseYrc, cleanTitle, extractArtistAndTitle };
