@@ -13,6 +13,7 @@ import { API_URL } from './config';
 import TermsOfService from './components/TermsOfService';
 import PrivacyPolicy from './components/PrivacyPolicy';
 import SettingsModal from './components/SettingsModal';
+import Landing from './components/Landing';
 
 // Ambient blurred looping video background for tracks with Apple Music motion artwork
 function AmbientMotionBg({ url, isPlaying }) {
@@ -495,43 +496,12 @@ function App() {
   }
 
   if (!user) {
-    const defaultAvatar = 'https://cdn.discordapp.com/embed/avatars/0.png';
-    const bgImage = botInfo?.avatar || defaultAvatar;
     return (
-      <div className="app-container landing-container">
-        <div className="dynamic-bg-container">
-          <div className="dynamic-bg active" style={{ backgroundImage: `url(${bgImage})` }}></div>
-        </div>
-        <div className="landing-content glass-panel">
-          <div className="logo-container" style={{ background: 'transparent', padding: 0, boxShadow: 'none' }}>
-            <img src={bgImage} alt="Foxy Music Bot" style={{ width: 120, height: 120, borderRadius: '50%', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', objectFit: 'cover' }} />
-          </div>
-          <h1>Foxy Music</h1>
-          <p>La meilleure expérience musicale pour tes serveurs Discord.</p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', width: '100%', maxWidth: '300px', margin: '0 auto' }}>
-            <a href={OAUTH_URL} target="_blank" rel="noopener noreferrer" className="login-button">Se connecter avec Discord</a>
-            
-            <a 
-              href="foxymusic://open" 
-              className="login-button" 
-              style={{ 
-                background: 'rgba(255, 255, 255, 0.1)', 
-                color: 'var(--text-main)',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                boxShadow: 'none'
-              }}
-            >
-              Ouvrir l'application
-            </a>
-          </div>
-          
-          <div style={{ marginTop: '20px', display: 'flex', gap: '16px', fontSize: '12px' }}>
-            <a href="#/terms-of-service" style={{ color: 'var(--text-muted)', textDecoration: 'none', transition: 'var(--transition)' }} onMouseEnter={(e) => e.currentTarget.style.color = 'var(--text-main)'} onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}>Conditions d'utilisation</a>
-            <span style={{ color: 'rgba(255, 255, 255, 0.15)' }}>|</span>
-            <a href="#/privacy-policy" style={{ color: 'var(--text-muted)', textDecoration: 'none', transition: 'var(--transition)' }} onMouseEnter={(e) => e.currentTarget.style.color = 'var(--text-main)'} onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}>Politique de confidentialité</a>
-          </div>
-        </div>
-      </div>
+      <Landing
+        botInfo={botInfo}
+        oauthUrl={OAUTH_URL}
+        inviteUrl={`https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&permissions=8&scope=bot%20applications.commands`}
+      />
     );
   }
 

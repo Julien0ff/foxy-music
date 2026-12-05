@@ -252,7 +252,11 @@ function startServer(client) {
         res.json({
             id: client.user.id,
             username: client.user.username,
-            avatar: avatarUrl
+            avatar: avatarUrl,
+            servers: client.guilds.cache.size,
+            activePlayers: global.queues
+                ? [...global.queues.values()].filter(q => q.currentTrack).length
+                : 0
         });
     });
 
